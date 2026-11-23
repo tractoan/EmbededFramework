@@ -166,7 +166,10 @@ EmbededFramework/
 │   ├── thermo_pro/             # 3 module, latch, StatsReporter; CLI/Modbus/MAVLink qua UART, TCP, UDP
 │   └── thermo_lite/            # 2 module, chỉ CLI, cấu hình nhỏ cho MCU ít RAM
 ├── tools/                      # modbus_udp_client.py, mavlink_client.py (trạm mặt đất tối giản),
-│                               # check_mavlink_pymavlink.py (đối chiếu bằng pymavlink)
+│   │                           # check_mavlink_pymavlink.py (đối chiếu bằng pymavlink)
+│   ├── ci/                     # verify.sh (ma trận kiểm chứng), fetch_deps.sh (BSP vendor, commit cố định)
+│   └── sim/                    # kernel FreeRTOS/uC/OS-II/III giả lập, lớp giả lập QNX, shim Nios II, stub BSP R5
+├── .github/workflows/ci.yml    # CI: chạy tools/ci/verify.sh cho mỗi push/PR
 └── tests/                      # unit test host + mocks HAL/stream
 ```
 
@@ -810,6 +813,33 @@ và `tests/test_mavlink.cpp`.
 ---
 
 ## 7. Build & chạy
+
+### Kiểm chứng tự động (CI) – chạy lại được trên máy bất kỳ
+
+Ma trận kiểm chứng nằm trong repo: `tools/ci/verify.sh` (một lệnh cho mỗi job, in bảng kết quả) và
+`.github/workflows/ci.yml` chạy nó cho mỗi push/PR. Giả lập dùng cho kiểm thử ở `tools/sim/`.
+
+```bash
+tools/ci/verify.sh ci
+```
+```bash
+tools/ci/fetch_deps.sh .deps && DEPS=.deps tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
+```
+
+| Job | Kiểm chứng |
+|---|---|
+| `host`, `asan`, `tsan`, `lite` | host `-Werror`, ASan + UBSan, TSan (0 cảnh báo), sản phẩm thermo_lite |
+| `tick10`, `tick4` | port POSIX giả lập tick RTOS 10 ms / 4 ms |
+| `rt` | đảo priority thật (`SCHED_FIFO`, chạy bằng root/`sudo`) – 3 test phải thực sự chạy |
+| `sim-freertos[-100]`, `sim-ucos2[-100]`, `sim-ucos3[-250]` | **port OSAL FreeRTOS / uC/OS-II / uC/OS-III thật** chạy toàn bộ test trên kernel giả lập, tick 1000 / 100 / 250 Hz |
+| `qnx` | port QNX trên lớp giả lập QNX |
+| `a53` | aarch64 Linux (Zynq APU) qua `qemu-aarch64` |
+| `r5` | Zynq RPU FreeRTOS: firmware **link đủ** với driver embeddedsw + kernel FreeRTOS R5 |
+| `nios-opencores`, `nios-avalon` | Nios II: biên dịch với header BSP thật (thiếu `nios2-elf-gcc` nên không link) |
+| `nios-run` | firmware Nios II chạy trên host (uC/OS-II giả lập + HAL giả): lưu tham số vào flash, khởi động lại, nạp lại |
+
+Nhóm: `quick` (host asan tsan, mặc định), `sim`, `ci` (mọi job không cần BSP), `all`. Thiếu công cụ (vd.
+`qemu-aarch64`) thì job báo SKIP; `STRICT=1` (CI) coi SKIP là lỗi.
 
 ### Linux (mô phỏng phần cứng)
 

@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| Phiên bản tài liệu | 1.5 |
-| Ứng với code | `main` @ `75ae991` (sau PR #11) + tick/thời gian chờ đúng trên RTOS, chống đảo priority khi chờ khóa |
-| Số test tự động | 110 test case (`tests/`) – 108 chạy trên host Linux; target QNX chạy 109 (thêm 2 test riêng QNX, không có test riêng Linux) |
+| Phiên bản tài liệu | 1.6 |
+| Ứng với code | `main` @ `95d25b8` (sau PR #12) + giả lập & CI trong repo (`tools/sim`, `tools/ci`, `.github/workflows/ci.yml`) |
+| Số test tự động | 110 test case (`tests/`) – 108 chạy trên host Linux; target QNX chạy 109; port RTOS trên kernel giả lập chạy 102 (thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -118,6 +118,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | SRC-19 | Cảm biến cần đường cấu hình; cấu hình phải **áp dụng ngay**, không chờ nhịp lấy mẫu |
 | SRC-20 | Thêm tùy chọn cấu hình **không cần ngay** mà chờ nhịp lấy mẫu |
 | SRC-21 | Rà soát nhược điểm: sửa (1) đổi ms → tick / đếm thời gian chờ sai trên RTOS tick thô, (2) chờ khóa kiểu "thử + ngủ" vô hiệu hóa priority inheritance |
+| SRC-22 | Rà soát nhược điểm #3: đưa các lớp giả lập / BSP stub vào repo và có CI chạy ma trận target – người khác chạy lại được |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -132,6 +133,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | DD-09 | Cấu hình cảm biến chạy **đồng bộ trên thread gọi**, tuần tự với lấy mẫu bằng khóa thiết bị theo task (không xếp hàng chờ nhịp kế tiếp); task chặn chờ theo lát để nhả khóa |
 | DD-10 | Cấu hình chờ nhịp do **luồng lấy mẫu** ghi (đầu `sample()`, trước lần đọc) – không thêm thread/hàng đợi; một ô yêu cầu cố định cho mỗi bộ cấu hình (gộp, mới nhất thắng); "nhịp" của task chặn = một lần `sample()`, không phải một lát |
 | DD-11 | Chờ khóa có hạn = **block thật trên mutex** (OS nâng priority bên giữ khóa), không "thử + ngủ"; ms → tick làm tròn lên ở mọi port; mọi thời hạn đo bằng đồng hồ, không đếm số lần thử |
+| DD-12 | Giả lập và stub do dự án viết nằm trong repo (`tools/sim`); mã vendor (embeddedsw, BSP Nios II + uC/OS-II, driver I2C) **không** đưa vào repo mà tải ở commit cố định lúc build (`tools/ci/fetch_deps.sh`); một script (`tools/ci/verify.sh`) dùng chung cho máy phát triển và CI |
 
 ---
 
@@ -184,7 +186,7 @@ Macro cấu hình hiện có (mặc định): `EP_CFG_MAX_EVENT_SUBSCRIBERS` 16 
 | Mã | Yêu cầu | Nguồn | Hiện thực | Kiểm chứng | Trạng thái |
 |---|---|---|---|---|---|
 | OSAL-001 | API trung lập: `Thread`, `Mutex` (`try_lock` có timeout), `Semaphore` (`give_from_isr`), `Queue<T,N>` (tĩnh, move-out nhả tài nguyên), `now_ms/sleep_ms/yield`, `CriticalSection` (lồng nhau được), registry thread | SRC-01 | `platform/osal/include/osal/` | `test_osal.cpp` (6 test) | `VER` |
-| OSAL-002 | Port: `posix`, `freertos` (chỉ cấp phát tĩnh), `ucos2`, `ucos3` – chọn lúc link, không chi phí ảo | SRC-01, SRC-06 | `platform/osal/ports/` | posix: test; ucos2/3: kernel giả lập; freertos: biên dịch R5 | `SIM` |
+| OSAL-002 | Port: `posix`, `freertos` (chỉ cấp phát tĩnh), `ucos2`, `ucos3` – chọn lúc link, không chi phí ảo | SRC-01, SRC-06 | `platform/osal/ports/` | posix: test; freertos/ucos2/ucos3: toàn bộ test trên kernel giả lập (`sim_*`, tick 1000/100/250 Hz); freertos: link R5 | `SIM` |
 | OSAL-003 | `kNoWait` không bao giờ chặn trên mọi port (uC/OS: timeout 0 = chờ mãi → xử lý riêng) | SRC-06 | `platform/osal/ports/ucos*/` | `osal_semaphore_respects_max_and_timeouts` | `VER` |
 | OSAL-004 | Thread khởi động lại được, dùng lại tài nguyên | SRC-07 | `osal::Thread` | `osal_thread_restart_reuses_resources` | `VER` |
 | OSAL-005 | Hook FreeRTOS cấp phát tĩnh dùng chung (idle/timer task memory, stack overflow, malloc failed) | SRC-10 | `platform/target/common/freertos/freertos_static_hooks.inc` | Biên dịch STM32 (tham khảo), R5 | `CMP` |
@@ -351,7 +353,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | TGT-001 | `linux_sim`: mô phỏng trên PC (`--run-for`, Ctrl+C, NVRAM file) | SRC-01 | `cmake/targets/linux_sim.cmake`, `platform/target/linux_sim/` | Toàn bộ test + firmware | `VER` |
 | TGT-002 | STM32F407 + FreeRTOS / uC/OS-II / uC/OS-III (CubeMX) | SRC-01, SRC-06 | `cmake/targets/stm32f4_*.cmake` | Chưa biên dịch với ARM toolchain; OSAL uC/OS chạy trên kernel giả lập | `REF` |
 | TGT-003 | Zynq UltraScale+ APU – `zynqmp_a53_linux` (PetaLinux/Yocto), `SCHED_FIFO`, `mlockall` | SRC-10 | `cmake/targets/zynqmp_a53_linux.cmake` | Cross build; test + firmware dưới qemu-aarch64 | `SIM` |
-| TGT-004 | Zynq UltraScale+ RPU – `zynqmp_r5_freertos` (BSP Vitis) | SRC-10 | `cmake/targets/zynqmp_r5_freertos.cmake` | Biên dịch + link với driver embeddedsw (`xparameters.h`/`FreeRTOSConfig.h` giả lập); thiếu symbol nội bộ BSP là dự kiến | `CMP` |
+| TGT-004 | Zynq UltraScale+ RPU – `zynqmp_r5_freertos` (BSP Vitis) | SRC-10 | `cmake/targets/zynqmp_r5_freertos.cmake` | Firmware **link đủ** với driver embeddedsw (gpiops, uartps, iicps, scugic, ttcps) + kernel FreeRTOS R5 (stub `xparameters.h`/`FreeRTOSConfig.h`/`bspconfig.h` trong `tools/sim/r5`); job `r5`. Đính chính: trước PR này báo "chỉ thiếu symbol nội bộ BSP" là sai – `port.c` của FreeRTOS R5 không biên dịch được (thiếu `xscugic.h`) và lỗi bị bộ lọc output che | `CMP` |
 | TGT-005 | QNX Neutrino 7.1 / 8.0 – `qnx` (aarch64le, x86_64), mọi board có BSP QNX | SRC-11 | `cmake/targets/qnx.cmake`, `platform/target/qnx/` | Biên dịch trên Linux với `hw/i2c.h` thật + lớp giả lập; **chưa qcc, chưa QNX thật** | `SIM` |
 | TGT-006 | Toolchain: `arm-none-eabi`, `armr5-none-eabi` (đổi tiền tố bằng `EP_ARMR5_PREFIX`; cờ CPU trong target để không mất khi tự đặt `CMAKE_CXX_FLAGS`), `aarch64-linux-gnu` (+ qemu), `qnx` (`QNX_HOST`/`QNX_TARGET`, `EP_QNX_ARCH`), `nios2-elf` (`EP_NIOS2_PREFIX`) | SRC-10, SRC-11, SRC-17 | `cmake/toolchains/` | Build tương ứng (nios2-elf: chưa có toolchain) | `SIM` |
 | TGT-007 | Intel Nios II + uC/OS-II – `nios2_ucos2` (BSP UCOSII): không gọi lại `OSInit()` (BSP đã gọi trước `main`), tick do BSP; cờ CPU / định nghĩa / thư viện BSP đọc từ `public.mk`; `OS_LOWEST_PRIO` thiếu → lỗi build có chỉ dẫn | SRC-17 | `cmake/targets/nios2_ucos2.cmake`, `platform/target/nios2_ucos2/` | Biên dịch bằng g++ host với header BSP thật; chạy trên kernel + HAL giả lập; **chưa nios2-elf-gcc, chưa FPGA** | `SIM` |
@@ -372,16 +374,17 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | VER-001 | Unit test không phụ thuộc ngoài (`tests/test_framework.hpp`), chạy theo từng target (host, qemu-aarch64, QNX-shim); pool stack trả về mốc giữa các test | Mọi lớp | `VER` |
 | VER-002 | Sanitizer: ASan + UBSan, ThreadSanitizer (0 cảnh báo là điều kiện merge) | Mọi lớp | `VER` |
 | VER-003 | Build và test lại **từ `git archive HEAD`** trước khi push/merge (không dùng cây làm việc) | Mọi PR | `VER` |
-| VER-004 | Ma trận target trước merge: host `-Wall -Wextra`, ASan, TSan, thermo_lite, tick giả lập 10 ms và 4 ms (`EP_POSIX_TICK_MS`), A53 (QEMU), QNX-shim, R5 (biên dịch/link), Nios II (biên dịch) | Mọi PR | `VER` |
-| VER-005 | Kernel uC/OS-II/III giả lập trên pthread (ngoài repo) để chạy OSAL + test + firmware | OSAL-002 | `SIM` |
-| VER-006 | Lớp giả lập QNX (ngoài repo): `devctl` với TMP102 giả, `mmap_device_memory` trả vùng nhớ dùng chung theo địa chỉ vật lý, luồng lấy mẫu cạnh thanh ghi; header `hw/i2c.h` thật | HAL-007, TGT-005 | `SIM` |
+| VER-004 | Ma trận target: `tools/ci/verify.sh` – host `-Werror`, ASan/UBSan, TSan, thermo_lite, tick 10/4 ms, đảo priority (`rt`), port RTOS trên kernel giả lập (`sim-*`), QNX-shim, A53 (qemu), R5 (link đủ), Nios II (biên dịch, chạy trên host). CI (`.github/workflows/ci.yml`) chạy cho mỗi push/PR với `STRICT=1` | Mọi PR | `VER` |
+| VER-005 | Kernel FreeRTOS / uC/OS-II / uC/OS-III giả lập trên pthread (`tools/sim/{freertos,ucos2,ucos3}`), tick cấu hình được (`EP_SIM_TICK_HZ`, chờ kết thúc ở ranh giới tick): toàn bộ test chạy trên chính port OSAL RTOS. Đưa lại công thức cũ `pdMS_TO_TICKS` vào port FreeRTOS → test hỏng ở 100/250 Hz; `now_ms` cũ hỏng ở 2 kHz (30 check), tương đương ở 100/250 Hz, không phát hiện ở 300 Hz (lệch 10 %: unit test đổi tick bắt) | OSAL-002, OSAL-008 | `SIM` |
+| VER-006 | Lớp giả lập QNX (`tools/sim/qnx`): `devctl` với TMP102 giả, `mmap_device_memory` trả vùng nhớ dùng chung theo địa chỉ vật lý, luồng lấy mẫu cạnh thanh ghi; header `hw/i2c.h` thật | HAL-007, TGT-005 | `SIM` |
 | VER-007 | Kiểm thử chéo giao thức bằng client độc lập: Modbus master qua pty, trạm mặt đất MAVLink tối giản (thư viện chuẩn, đối chiếu định dạng với pymavlink) | COMM-004/005 | `VER` |
 | VER-008 | Fuzz chuỗi cấu hình GPIO (1 triệu chuỗi dưới ASan/UBSan) | HAL-006 | `VER` |
 | VER-009 | Mutation test thủ công: cài lỗi có chủ đích, test phải bắt. Kết quả: MMIO 7/7, `QnxI2c` 4/4, worker 3/3, sensor 7/7 + 6/6, actuator 10/10, output class + LED 6/6, PIO Nios II 5/5, flash 2/2 (+1 mutation tương đương), `FdUart` 1/1, cấu hình cảm biến 9/9 + chờ nhịp 10/10, tick + chống đảo priority 8/8 | Các tính năng mới | `VER` |
 | VER-010 | Giới hạn công cụ đã biết: TSan của GCC 13 không chặn `pthread_mutex_clocklock` (`try_lock_for`) → port POSIX dùng `pthread_mutex_timedlock` khi build TSan (OSAL-009); code **không** cần "thử + ngủ" nữa | VER-002 | `RULE` |
 | VER-011 | Chưa kiểm chứng: CPU ARM thật (thứ tự bộ nhớ yếu), phần cứng thật mọi target, qcc, BSP Vitis hoàn chỉnh, toolchain STM32, `nios2-elf-gcc` + FPGA | – | `PLN` |
-| VER-012 | Kiểm chứng Nios II không có toolchain (ngoài repo): biên dịch bằng g++ host với header thật của BSP Nios II công khai (DECA: `system.h`, HAL, driver, uC/OS-II bản Nios; driver I2C Avalon từ `hal_altera`, OpenCores từ BSP công khai), builtin nios2 thay bằng stub; chạy firmware với kernel uC/OS-II giả lập + HAL giả (thanh ghi trong bộ nhớ, flash lưu file, TMP102 trên I2C OpenCores, JTAG UART = pty) | TGT-007, HAL-015 | `SIM` |
+| VER-012 | Kiểm chứng Nios II không có toolchain (`tools/sim/nios`, BSP tải bằng `fetch_deps.sh`; job `nios-opencores`, `nios-avalon`, `nios-run`): biên dịch bằng g++ host với header thật của BSP Nios II công khai (DECA: `system.h`, HAL, driver, uC/OS-II bản Nios; driver I2C Avalon từ `hal_altera`, OpenCores từ BSP công khai), builtin nios2 thay bằng stub; chạy firmware với kernel uC/OS-II giả lập + HAL giả (thanh ghi trong bộ nhớ, flash lưu file, TMP102 trên I2C OpenCores, JTAG UART = pty) | TGT-007, HAL-015 | `SIM` |
 | VER-013 | Test đảo priority thật (`tests/rt_inversion.hpp`): 3 thread `SCHED_FIFO` trên CPU 0 (giữ khóa 10 / quay CPU 20 / chờ 30); cần quyền `SCHED_FIFO`, không có thì in "skipped". Chạy được trên host và qemu-aarch64 | OSAL-009, SNS-023, ACT-015 | `VER` |
+| VER-014 | CI GitHub Actions: 5 job ma trận (host + sanitizer; sản phẩm + tick thô; port RTOS giả lập; QNX + A53; đảo priority bằng `sudo`) + 1 job BSP vendor (tải mã ở commit cố định, cache) | VER-004 | `VER` |
 
 ## 20. Lỗi & nợ kỹ thuật đã biết – DEF
 
@@ -398,7 +401,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-009 | `Topic`/`SensorScheduler`/`Actuator` chưa được sản phẩm nào dùng (chỉ test) | SNS, ACT | Tích hợp vào sản phẩm (DEF-008) | `DEF` |
 | DEF-010 | Không xóa được branch trên GitHub từ môi trường phát triển (proxy chặn) – branch `feature/*` cũ còn trên remote | Vận hành | Xóa thủ công; bật "Automatically delete head branches" | `DEF` |
 | DEF-011 | Nhường khóa thiết bị (SNS-013/014) dùng `sleep_ms(1)` = 1 tick: tick 10 ms (giả lập) → cấu hình chen vào task chặn mất 8 ms (1 ms ở tick 1 ms), cấu hình liên tục 100 ms còn 8 mẫu (21–23 ở tick 1 ms). Đúng và không bỏ đói, nhưng chậm hơn cần thiết; chưa đo trên RTOS thật | SNS-013/014, RTOS tick > 1 ms | Nhường bằng `yield`/sự kiện "đã lấy khóa" thay vì ngủ; đo trên target thật | `DEF` |
-| DEF-012 | Chống đảo priority và tick mới kiểm chứng trên Linux (`SCHED_FIFO`, host + qemu-aarch64) và POSIX giả lập tick; chưa chạy trên kernel FreeRTOS / uC/OS thật (port chỉ biên dịch). Bản TSan chờ mutex theo `CLOCK_REALTIME` (chỉnh giờ làm lệch thời gian chờ) | OSAL-008…011 | Chạy `test_osal` trên board / QEMU system có FreeRTOS | `DEF` |
+| DEF-012 | Chống đảo priority kiểm chứng trên Linux (`SCHED_FIFO`, host + qemu-aarch64). Tick: port FreeRTOS/uC/OS chạy toàn bộ test trên kernel giả lập ở tick thô (VER-005) – nhưng kernel giả không có priority/preemption thật, chưa chạy trên kernel thật. Bản TSan chờ mutex theo `CLOCK_REALTIME` (chỉnh giờ làm lệch thời gian chờ) | OSAL-008…011 | Chạy `test_osal` trên board / QEMU system có FreeRTOS | `DEF` |
 
 ## 21. Backlog – PLN
 
@@ -475,4 +478,5 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#9](https://github.com/tractoan/EmbededFramework/pull/9) | Hỗ trợ Intel Nios II + uC/OS-II; sửa vùng găng port uC/OS-II | SRC-17, OSAL-007, HAL-012…016, TGT-006/007 |
 | [#10](https://github.com/tractoan/EmbededFramework/pull/10) | Gộp output: `Actuator` → `Output`, `OutputClass` Actuator/Indicator, LED là output, giám sát chỉ khi cần; `CommandOutput` → `CommandReply` | SRC-18, DD-08, ACT-001…014, SVC-003/006/007, APP-007 |
 | [#11](https://github.com/tractoan/EmbededFramework/pull/11) | Cấu hình cảm biến áp dụng ngay: khóa thiết bị theo task, `SensorConfigurator`, chờ theo lát cho task chặn, đổi chu kỳ ngay, settling; `kParamsLoaded`; `SensorParamBinding`; cấu hình TMP102; tùy chọn chờ nhịp `ApplyMode::NextSample` | SRC-19/20, DD-09/10, SNS-011…021, DEV-003, SVC-001 |
-| (PR này) | Tick/thời gian chờ đúng trên RTOS (ms → tick làm tròn lên, `tick_ms()`, chia lát theo tick, giả lập tick trên POSIX); chống đảo priority khi chờ khóa (mutex POSIX PI, chờ block thật, PIP uC/OS-II tùy chọn) | SRC-21, DD-11, OSAL-008…012, SNS-013/022/023, ACT-015, DEF-003/011/012, VER-004/010/013 |
+| [#12](https://github.com/tractoan/EmbededFramework/pull/12) | Tick/thời gian chờ đúng trên RTOS (ms → tick làm tròn lên, `tick_ms()`, chia lát theo tick, giả lập tick trên POSIX); chống đảo priority khi chờ khóa (mutex POSIX PI, chờ block thật, PIP uC/OS-II tùy chọn) | SRC-21, DD-11, OSAL-008…012, SNS-013/022/023, ACT-015, DEF-003/011/012, VER-004/010/013 |
+| (PR này) | Giả lập & CI trong repo: kernel FreeRTOS/uC/OS-II/III giả lập có tick, lớp giả lập QNX, shim Nios II, stub BSP R5; `tools/ci/verify.sh`, `fetch_deps.sh`; GitHub Actions; R5 link đủ (đính chính TGT-004) | SRC-22, DD-12, OSAL-002, TGT-004, VER-004…006/012/014, DEF-012 |
