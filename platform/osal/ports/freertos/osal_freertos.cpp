@@ -1,13 +1,18 @@
 // Port OSAL cho FreeRTOS – chỉ dùng API cấp phát TĨNH (configSUPPORT_STATIC_ALLOCATION = 1,
 // có thể đặt configSUPPORT_DYNAMIC_ALLOCATION = 0 và bỏ heap_x.c khỏi build).
+#include "osal/detail/ticks.hpp"
 #include "osal/memory.hpp"
 #include "osal/osal.hpp"
 
 namespace osal {
 
 namespace {
+// KHÔNG dùng pdMS_TO_TICKS: nó làm tròn xuống -> 1 ms = 0 tick ở tick < 1000 Hz (xem osal/detail/ticks.hpp).
 TickType_t to_ticks(std::uint32_t ms) {
-    return ms == kWaitForever ? portMAX_DELAY : pdMS_TO_TICKS(ms);
+    if (ms == kWaitForever) return portMAX_DELAY;
+    const std::uint64_t t = detail::ms_to_ticks_ceil(ms, configTICK_RATE_HZ);
+    return t >= static_cast<std::uint64_t>(portMAX_DELAY) ? static_cast<TickType_t>(portMAX_DELAY - 1u)
+                                                          : static_cast<TickType_t>(t);
 }
 
 // Mức logic 0..15 -> tskIDLE_PRIORITY..configMAX_PRIORITIES-1, tuyến tính (số lớn = ưu tiên cao).
@@ -76,9 +81,17 @@ void Thread::trampoline(void* self) {
 // ------------------------------------------------------------------ Time
 std::uint64_t now_ms() {
     // Lưu ý: TickType_t 32-bit sẽ tràn sau ~49 ngày @1kHz; dùng hook tick để mở rộng nếu cần.
-    return static_cast<std::uint64_t>(xTaskGetTickCount()) * portTICK_PERIOD_MS;
+    // Không dùng portTICK_PERIOD_MS (số nguyên): = 0 khi tick > 1 kHz, sai khi 1000 không chia hết cho tần số tick.
+    return detail::ticks_to_ms(xTaskGetTickCount(), configTICK_RATE_HZ);
 }
-void sleep_ms(std::uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
+void sleep_ms(std::uint32_t ms) {
+    if (ms == 0) {
+        taskYIELD();
+        return;
+    }
+    vTaskDelay(to_ticks(ms));
+}
+std::uint32_t tick_ms() { return detail::tick_period_ms(configTICK_RATE_HZ); }
 void yield() { taskYIELD(); }
 
 // ------------------------------------------------------- CriticalSection

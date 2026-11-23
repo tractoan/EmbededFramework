@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| Phiên bản tài liệu | 1.4 |
-| Ứng với code | `main` @ `0bb1a5f` (sau PR #10) + cấu hình cảm biến áp dụng ngay hoặc chờ nhịp (`SensorConfigurator`, `ApplyMode`, `SensorParamBinding`) |
-| Số test tự động | 104 test case (`tests/`) – 102 chạy trên host Linux; target QNX chạy 103 (thêm 2 test riêng QNX, không có test riêng Linux) |
+| Phiên bản tài liệu | 1.5 |
+| Ứng với code | `main` @ `75ae991` (sau PR #11) + tick/thời gian chờ đúng trên RTOS, chống đảo priority khi chờ khóa |
+| Số test tự động | 110 test case (`tests/`) – 108 chạy trên host Linux; target QNX chạy 109 (thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -117,6 +117,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | SRC-18 | Gộp mọi output của hệ thống vào một cơ chế dùng chung; đổi tên `Actuator` → `Output` (phương án A: `Output<Cmd>`, `OutputHub`, `OutputClass::Actuator/Indicator`; `CommandOutput` → `CommandReply`); gộp LED |
 | SRC-19 | Cảm biến cần đường cấu hình; cấu hình phải **áp dụng ngay**, không chờ nhịp lấy mẫu |
 | SRC-20 | Thêm tùy chọn cấu hình **không cần ngay** mà chờ nhịp lấy mẫu |
+| SRC-21 | Rà soát nhược điểm: sửa (1) đổi ms → tick / đếm thời gian chờ sai trên RTOS tick thô, (2) chờ khóa kiểu "thử + ngủ" vô hiệu hóa priority inheritance |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -130,6 +131,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | DD-08 | Output phân loại theo mức an toàn: Actuator (nguy hiểm: arm, deadman, chốt khi kẹt, failsafe tắt) và Indicator (chỉ báo: failsafe KHÔNG tắt – không tắt đèn cảnh báo khi có sự cố) |
 | DD-09 | Cấu hình cảm biến chạy **đồng bộ trên thread gọi**, tuần tự với lấy mẫu bằng khóa thiết bị theo task (không xếp hàng chờ nhịp kế tiếp); task chặn chờ theo lát để nhả khóa |
 | DD-10 | Cấu hình chờ nhịp do **luồng lấy mẫu** ghi (đầu `sample()`, trước lần đọc) – không thêm thread/hàng đợi; một ô yêu cầu cố định cho mỗi bộ cấu hình (gộp, mới nhất thắng); "nhịp" của task chặn = một lần `sample()`, không phải một lát |
+| DD-11 | Chờ khóa có hạn = **block thật trên mutex** (OS nâng priority bên giữ khóa), không "thử + ngủ"; ms → tick làm tròn lên ở mọi port; mọi thời hạn đo bằng đồng hồ, không đếm số lần thử |
 
 ---
 
@@ -188,6 +190,11 @@ Macro cấu hình hiện có (mặc định): `EP_CFG_MAX_EVENT_SUBSCRIBERS` 16 
 | OSAL-005 | Hook FreeRTOS cấp phát tĩnh dùng chung (idle/timer task memory, stack overflow, malloc failed) | SRC-10 | `platform/target/common/freertos/freertos_static_hooks.inc` | Biên dịch STM32 (tham khảo), R5 | `CMP` |
 | OSAL-006 | Đồng hồ hệ thống độ phân giải ms (không có µs) | – | `osal/time.hpp` | – | `VER` |
 | OSAL-007 | Vùng găng port uC/OS-II dùng macro chuẩn `OS_ENTER_CRITICAL/OS_EXIT_CRITICAL` (biến `cpu_sr`) – không gọi `OS_CPU_SR_Save/Restore` (tên riêng của port ARM; port Nios II không có) | SRC-17 | `platform/osal/ports/ucos2/osal_ucos2.cpp` | Biên dịch với `ucos_ii.h`/`os_cpu.h` thật của Nios II; toàn bộ test (81) trên kernel uC/OS-II giả lập | `SIM` |
+| OSAL-008 | ms → tick làm tròn LÊN, > 0 ms ≥ 1 tick; tick → ms không qua "ms mỗi tick" nguyên; `osal::tick_ms()` = chu kỳ tick (≥ 1). Dùng chung `osal/detail/ticks.hpp` cho FreeRTOS / uC/OS-II / uC/OS-III. Sửa FreeRTOS: `pdMS_TO_TICKS` (1 ms = 0 tick ở < 1 kHz), `now_ms()` = 0 ở > 1 kHz | SRC-21, DD-11 | `platform/osal/include/osal/detail/ticks.hpp`, `ports/*/` | `osal_tick_conversion_rounds_up_and_scales` (+ 2 mutation); FreeRTOS: biên dịch R5 | `VER` |
+| OSAL-009 | Mutex POSIX (Linux/QNX): `pthread_mutex` `PTHREAD_PRIO_INHERIT` (kernel không hỗ trợ → mutex thường); `try_lock(timeout)` block thật: `pthread_mutex_clocklock(CLOCK_MONOTONIC)`, QNX `pthread_mutex_timedlock_monotonic`, dưới TSan `pthread_mutex_timedlock` | SRC-21, DD-11 | `platform/osal/ports/posix/` | `osal_mutex_priority_inheritance_under_sched_fifo` (lấy được sau 20 ms; bỏ PI → hết hạn 300 ms) | `VER` |
+| OSAL-010 | Chờ có hạn kết thúc theo thời gian ở mọi tick (sớm tối đa 1 tick); `sleep_ms(n > 0)` luôn ngủ ≥ tới tick kế tiếp | SRC-21 | `ports/*/` | `osal_timeouts_measure_time_not_attempts` (host + tick 10/4 ms) | `VER` |
+| OSAL-011 | uC/OS-II: chống đảo priority tùy chọn – `EP_UCOS2_MUTEX_PIP_COUNT` mutex đầu tiên nhận PIP (`EP_UCOS2_MUTEX_PIP_FIRST…`, kiểm tra lúc build phải `< EP_UCOS2_PRIO_TOP`); mặc định tắt | SRC-21 | `ports/ucos2/osal_ucos2.cpp` | Biên dịch với header uC/OS-II thật (Nios II BSP) khi bật | `CMP` |
+| OSAL-012 | Port POSIX giả lập tick thô (`EP_POSIX_TICK_MS`): `now_ms()` lượng tử hóa, chờ/ngủ kết thúc ở ranh giới tick như RTOS – chạy cả bộ test như trên RTOS 100/250 Hz | SRC-21 | `ports/posix/osal_posix.cpp`, `platform/osal/CMakeLists.txt` | Cả bộ test với tick 10 ms và 4 ms | `VER` |
 
 ## 7. HAL – HAL
 
@@ -271,7 +278,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | SNS-010 | Độ phân giải lịch định kỳ 1 ms; nhanh hơn 1 kHz / jitter < 1 ms dùng task chặn chờ ngắt DRDY | SRC-14 | Tài liệu | – | `RULE` |
 | SNS-011 | Cấu hình cảm biến **áp dụng ngay** trên thread gọi: `SensorConfigurator<Device, Config, &Device::apply>::configure()` trả kết quả đồng bộ, không chờ nhịp lấy mẫu (chu kỳ 1000 ms vẫn áp dụng trong ~0 ms) | SRC-19, DD-09 | `sensor_scheduler.hpp` | `sensor_config_applies_immediately_not_at_next_tick` | `VER` |
 | SNS-012 | Cấu hình và lấy mẫu **không bao giờ** chạm thiết bị cùng lúc (khóa thiết bị theo task, `SensorTaskBase`) | SRC-19, DD-09 | `sensor_scheduler.hpp/.cpp` | `sensor_config_never_interleaves_with_a_read` (+ mutation) | `VER` |
-| SNS-013 | Task chặn / dòng byte chờ theo lát `kSliceMs` = 10 ms, nhả khóa giữa các lát → cấu hình chen vào trong ≤ 1 lát dù timeout dài; driver trả `Timeout` sớm hơn timeout được giao thì vòng lát dừng (không quay bận) | SRC-19 | `sensor_scheduler.hpp` | `sensor_config_reaches_blocking_task_within_a_slice` (1 ms với timeout 500 ms; + mutation), `sensor_blocking_fast_failure_backs_off` | `VER` |
+| SNS-013 | Task chặn / dòng byte chờ theo lát `slice_ms()` = max(10 ms, 2 tick), nhả khóa giữa các lát → cấu hình chen vào trong ≤ 1 lát dù timeout dài; driver trả `Timeout` sớm hơn timeout được giao thì vòng lát dừng (không quay bận) | SRC-19 | `sensor_scheduler.hpp` | `sensor_config_reaches_blocking_task_within_a_slice` (1 ms với timeout 500 ms; + mutation), `sensor_blocking_fast_failure_backs_off` | `VER` |
 | SNS-014 | Công bằng hai chiều: luồng lấy mẫu nhường khi có cấu hình đang chờ; cấu hình liên tục nhường cho luồng lấy mẫu đang chờ (không bên nào bị bỏ đói) | SRC-19 | `sensor_scheduler.cpp` | `sensor_config_never_interleaves_with_a_read` (cấu hình liên tục 100 ms, `apply` 1 ms: ≥ 10 mẫu – thực đo 21–23; bỏ nhường: 0–1), `sensor_config_reaches_blocking_task_within_a_slice` (bỏ nhường: 54 ms) | `VER` |
 | SNS-015 | Chờ khóa thiết bị có giới hạn (`lock_timeout_ms`, mặc định 50 ms): quá hạn → `Busy`, đếm `failures()`; giữ cấu hình hiện hành (`current()`), đếm `applied()` | SRC-19 | `sensor_scheduler.hpp` | `sensor_config_busy_when_device_held_too_long_and_settle_discard` | `VER` |
 | SNS-016 | Settling: bỏ `settle_samples` mẫu kế tiếp sau khi đổi cấu hình (`discard_next`), không publish | SRC-19 | `sensor_scheduler.hpp/.cpp` | `sensor_config_busy_when_device_held_too_long_and_settle_discard` (+ mutation) | `VER` |
@@ -279,6 +286,8 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | SNS-019 | `ApplyMode::NextSample`: `configure(cfg, NextSample)` chỉ gửi yêu cầu, trả ngay, không đụng thiết bị; luồng lấy mẫu ghi ở đầu lần lấy mẫu kế tiếp, trước lần đọc (lần đọc đó đã thấy cấu hình mới); trước khi scheduler chạy → ghi ở mẫu đầu tiên; settling áp dụng như Immediate | SRC-20, DD-10 | `sensor_scheduler.hpp` | `sensor_config_next_sample_waits_for_the_tick_and_runs_on_sampler` (chu kỳ 200 ms: ghi sau 179–180 ms, trên luồng lấy mẫu), `sensor_config_next_sample_coalesces_is_superseded_and_settles` (+ mutation) | `VER` |
 | SNS-020 | Gộp yêu cầu (mới nhất thắng); trộn với Immediate theo thứ tự gửi (số thứ tự): Immediate thành công hủy NextSample gửi trước, không hủy NextSample gửi sau kể cả khi gửi lúc Immediate đang chờ khóa; ghi lỗi ở nhịp báo qua `last_status()`/`failures()`, không thử lại, giữ cấu hình cũ; mỗi task một bộ cấu hình chờ nhịp (bộ thứ hai → `Busy`) | SRC-20 | `sensor_scheduler.hpp/.cpp` | `sensor_config_next_sample_coalesces_is_superseded_and_settles` (+ 4 mutation) | `VER` |
 | SNS-021 | Task chặn / dòng byte: nhịp = lần `sample()` kế tiếp (có dữ liệu hoặc hết timeout), không phải lát 10 ms | SRC-20, DD-10 | `sensor_scheduler.hpp` | `sensor_config_next_sample_on_blocking_task_waits_for_the_next_sample_not_a_slice` (+ mutation) | `VER` |
+| SNS-022 | Chia lát theo tick: `slice_ms()` ≥ 2 tick; "driver trả về sớm" chỉ khi sớm hơn mức một tick (`returned_early`) – lần chờ N tick kết thúc ở ranh giới tick không bị coi là lỗi `Timeout` giả | SRC-21 | `sensor_scheduler.hpp/.cpp` | `sensor_slicing_is_tick_aware` (+ 2 mutation), cả bộ test ở tick 10/4 ms | `VER` |
+| SNS-023 | `configure()` chờ khóa thiết bị bằng cách block thật (priority inheritance): luồng lấy mẫu priority thấp đang giữ khóa được nâng priority; thời hạn đo theo thời gian | SRC-21, DD-11 | `sensor_scheduler.cpp` | `sensor_config_priority_inversion_is_bounded` (20 ms; cách cũ: `Busy` sau 300 ms), `sensor_config_busy_when_device_held_too_long_and_settle_discard` (hết hạn đúng 20 ms ở tick 1 ms, 18 ms ở tick 10 ms) | `VER` |
 | SNS-018 | Nối tham số → cảm biến: `SensorParamBinding` (`kParamsLoaded` + `kParamChanged` trong dải id → `configure(cfg, mode)`), `SensorPeriodBinding` (chu kỳ theo tham số); listener trực tiếp. `Immediate`: chặn có giới hạn (`lock_timeout_ms` + thời gian `apply`) – chỉ nối thiết bị có `apply()` ngắn; `NextSample`: không chặn | SRC-19, SRC-20 | `services/include/services/sensor_param_binding.hpp` | `sensor_param_binding_applies_saved_and_changed_params_immediately`, `sensor_param_binding_next_sample_does_not_block_the_publisher` (0 ms khi thiết bị bận 200 ms) (+ mutation) | `VER` |
 
 ## 13. Output (bộ chấp hành & chỉ báo) – ACT
@@ -301,6 +310,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | ACT-012 | Phân loại `OutputClass`: **Actuator** (mặc định: arm, chốt khi kẹt, `disarm_all()` tắt) / **Indicator** (luôn được xuất, `disarm_all()`/failsafe **không** tắt, không giám sát kẹt); cả hai về an toàn khi tắt máy | SRC-18, DD-08 | `output.hpp/.cpp` | `output_classes_failsafe_and_stall_policy_differ`, `led_indicator_survives_failsafe_and_turns_off_at_shutdown` | `VER` |
 | ACT-013 | `OutputHub` chỉ tạo thread giám sát khi có output cần giám sát (actuator hoặc deadman) – sản phẩm chỉ có LED không tốn thêm thread/stack | SRC-18 | `output.cpp` | `led_indicator_survives_failsafe_and_turns_off_at_shutdown` (đếm thread); firmware thermo_pro: 7 thread, pool 23552 B như trước | `VER` |
 | ACT-014 | LED là một output loại Indicator (`LedOutput`, một thread 50 ms cho mọi LED, lệnh = mẫu của từng LED); `LedService` giữ API cũ cho nghiệp vụ; hai nơi đặt hai LED khác nhau không ghi đè nhau | SRC-18 | `services/include/services/led_service.hpp` | `led_output_is_an_indicator_driving_all_leds_in_one_frame`, `led_patterns_levels` | `VER` |
+| ACT-015 | `force_safe()` chờ khóa I/O ≤ 5 ms bằng cách block thật (priority inheritance) thay vì 5 lần thử + ngủ 1 ms (ở tick < 1 kHz trước đây chỉ kéo dài vài µs) | SRC-21, DD-11 | `services/src/output.cpp` | `output_force_safe_wins_priority_inversion` (ghi an toàn sau 2 ms; cách cũ: không kịp) | `VER` |
 
 ## 14. Application runtime – APP
 
@@ -362,15 +372,16 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | VER-001 | Unit test không phụ thuộc ngoài (`tests/test_framework.hpp`), chạy theo từng target (host, qemu-aarch64, QNX-shim); pool stack trả về mốc giữa các test | Mọi lớp | `VER` |
 | VER-002 | Sanitizer: ASan + UBSan, ThreadSanitizer (0 cảnh báo là điều kiện merge) | Mọi lớp | `VER` |
 | VER-003 | Build và test lại **từ `git archive HEAD`** trước khi push/merge (không dùng cây làm việc) | Mọi PR | `VER` |
-| VER-004 | Ma trận target trước merge: host `-Wall -Wextra`, ASan, TSan, thermo_lite, A53 (QEMU), QNX-shim, R5 (biên dịch/link) | Mọi PR | `VER` |
+| VER-004 | Ma trận target trước merge: host `-Wall -Wextra`, ASan, TSan, thermo_lite, tick giả lập 10 ms và 4 ms (`EP_POSIX_TICK_MS`), A53 (QEMU), QNX-shim, R5 (biên dịch/link), Nios II (biên dịch) | Mọi PR | `VER` |
 | VER-005 | Kernel uC/OS-II/III giả lập trên pthread (ngoài repo) để chạy OSAL + test + firmware | OSAL-002 | `SIM` |
 | VER-006 | Lớp giả lập QNX (ngoài repo): `devctl` với TMP102 giả, `mmap_device_memory` trả vùng nhớ dùng chung theo địa chỉ vật lý, luồng lấy mẫu cạnh thanh ghi; header `hw/i2c.h` thật | HAL-007, TGT-005 | `SIM` |
 | VER-007 | Kiểm thử chéo giao thức bằng client độc lập: Modbus master qua pty, trạm mặt đất MAVLink tối giản (thư viện chuẩn, đối chiếu định dạng với pymavlink) | COMM-004/005 | `VER` |
 | VER-008 | Fuzz chuỗi cấu hình GPIO (1 triệu chuỗi dưới ASan/UBSan) | HAL-006 | `VER` |
-| VER-009 | Mutation test thủ công: cài lỗi có chủ đích, test phải bắt. Kết quả: MMIO 7/7, `QnxI2c` 4/4, worker 3/3, sensor 7/7 + 6/6, actuator 10/10, output class + LED 6/6, PIO Nios II 5/5, flash 2/2 (+1 mutation tương đương), `FdUart` 1/1, cấu hình cảm biến 9/9 + chờ nhịp 10/10 | Các tính năng mới | `VER` |
-| VER-010 | Giới hạn công cụ đã biết: TSan của GCC 13 không chặn `pthread_mutex_clocklock` (`try_lock_for`) → code cần TSan kiểm tra dùng `try_lock(kNoWait)` + thử lại | VER-002 | `RULE` |
+| VER-009 | Mutation test thủ công: cài lỗi có chủ đích, test phải bắt. Kết quả: MMIO 7/7, `QnxI2c` 4/4, worker 3/3, sensor 7/7 + 6/6, actuator 10/10, output class + LED 6/6, PIO Nios II 5/5, flash 2/2 (+1 mutation tương đương), `FdUart` 1/1, cấu hình cảm biến 9/9 + chờ nhịp 10/10, tick + chống đảo priority 8/8 | Các tính năng mới | `VER` |
+| VER-010 | Giới hạn công cụ đã biết: TSan của GCC 13 không chặn `pthread_mutex_clocklock` (`try_lock_for`) → port POSIX dùng `pthread_mutex_timedlock` khi build TSan (OSAL-009); code **không** cần "thử + ngủ" nữa | VER-002 | `RULE` |
 | VER-011 | Chưa kiểm chứng: CPU ARM thật (thứ tự bộ nhớ yếu), phần cứng thật mọi target, qcc, BSP Vitis hoàn chỉnh, toolchain STM32, `nios2-elf-gcc` + FPGA | – | `PLN` |
 | VER-012 | Kiểm chứng Nios II không có toolchain (ngoài repo): biên dịch bằng g++ host với header thật của BSP Nios II công khai (DECA: `system.h`, HAL, driver, uC/OS-II bản Nios; driver I2C Avalon từ `hal_altera`, OpenCores từ BSP công khai), builtin nios2 thay bằng stub; chạy firmware với kernel uC/OS-II giả lập + HAL giả (thanh ghi trong bộ nhớ, flash lưu file, TMP102 trên I2C OpenCores, JTAG UART = pty) | TGT-007, HAL-015 | `SIM` |
+| VER-013 | Test đảo priority thật (`tests/rt_inversion.hpp`): 3 thread `SCHED_FIFO` trên CPU 0 (giữ khóa 10 / quay CPU 20 / chờ 30); cần quyền `SCHED_FIFO`, không có thì in "skipped". Chạy được trên host và qemu-aarch64 | OSAL-009, SNS-023, ACT-015 | `VER` |
 
 ## 20. Lỗi & nợ kỹ thuật đã biết – DEF
 
@@ -378,7 +389,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 |---|---|---|---|---|
 | DEF-001 | Spinlock đọc-sửa-ghi của GPIO MMIO quay không nhường CPU: với `SCHED_FIFO`, thread priority cao trên cùng lõi với thread đang giữ khóa có thể quay mãi | HAL-006 (QNX/Linux realtime) | Dùng mutex của OS hoặc `sched_yield` khi quay | `DEF` |
 | DEF-002 | Lịch `on_tick` của `ModuleManager` là `now + period` → chu kỳ trôi (vd. 1000 ms + 5 ms trễ ≈ 18 s/giờ); jitter theo event đang xử lý | APP-003, PROD-003 (`kTemperatureBatch` giả định cách đều) | Dùng `svc::PeriodicSchedule` | `DEF` |
-| DEF-003 | Mutex port POSIX (`std::mutex`) không có priority inheritance trên Linux; port uC/OS-II tạo mutex với `OS_PRIO_MUTEX_CEIL_DIS` | PRIO-002 (đảo priority) | `pthread_mutex` + `PTHREAD_PRIO_INHERIT` khi `EP_POSIX_REALTIME`; bật ceiling uC/OS-II | `DEF` |
+| DEF-003 | ~~POSIX không có priority inheritance~~ (đã sửa: OSAL-009). Còn lại: uC/OS-II mặc định tạo mutex `OS_PRIO_MUTEX_CEIL_DIS` (không chống đảo priority); PIP tùy chọn (OSAL-011) chỉ đủ cho N mutex tạo đầu tiên và chưa chạy trên kernel thật | PRIO-002 (uC/OS-II) | Bật `EP_UCOS2_MUTEX_PIP_COUNT` cho sản phẩm; chọn mutex nào được PIP theo tên thay vì thứ tự tạo | `DEF` |
 | DEF-004 | `ThreadConfig` không có CPU affinity | Tính tất định trên SMP | Thêm `core_affinity`, mỗi port ánh xạ (`pthread_setaffinity_np`, `ThreadCtl`, `vTaskCoreAffinitySet`, `k_thread_cpu_pin`) | `DEF` |
 | DEF-005 | `PoolAllocator` dùng `CriticalSection` toàn cục (FreeRTOS SMP: khóa kernel mọi lõi) | MSG-004, hiệu năng SMP | Khóa theo pool hoặc free-list lock-free | `DEF` |
 | DEF-006 | Luật "device không tạo thread" chưa được build ép buộc | ARCH-005 | Kiểm tra CMake: lỗi nếu `platform/device/` include `osal/thread.hpp` / `osal/osal.hpp` | `DEF` |
@@ -386,7 +397,8 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-008 | `TemperatureMonitor::on_tick` đọc I2C (chặn) trên thread "app" | APP-002 | Chuyển sang `SensorScheduler` + `Topic` | `DEF` |
 | DEF-009 | `Topic`/`SensorScheduler`/`Actuator` chưa được sản phẩm nào dùng (chỉ test) | SNS, ACT | Tích hợp vào sản phẩm (DEF-008) | `DEF` |
 | DEF-010 | Không xóa được branch trên GitHub từ môi trường phát triển (proxy chặn) – branch `feature/*` cũ còn trên remote | Vận hành | Xóa thủ công; bật "Automatically delete head branches" | `DEF` |
-| DEF-011 | Nhường khóa thiết bị (SNS-013/014) dùng `sleep_ms(1)`: trên RTOS tick thô (vd. 10 ms) mỗi lần nhường là một tick → cấu hình chen vào task chặn mất tới ~1 tick + 1 lát, lấy mẫu dưới cấu hình liên tục chậm lại; chỉ đo trên host Linux (1 ms) | SNS-013/014, RTOS tick > 1 ms | Nhường bằng `yield`/sự kiện "đã lấy khóa" thay vì ngủ; đo trên target thật | `DEF` |
+| DEF-011 | Nhường khóa thiết bị (SNS-013/014) dùng `sleep_ms(1)` = 1 tick: tick 10 ms (giả lập) → cấu hình chen vào task chặn mất 8 ms (1 ms ở tick 1 ms), cấu hình liên tục 100 ms còn 8 mẫu (21–23 ở tick 1 ms). Đúng và không bỏ đói, nhưng chậm hơn cần thiết; chưa đo trên RTOS thật | SNS-013/014, RTOS tick > 1 ms | Nhường bằng `yield`/sự kiện "đã lấy khóa" thay vì ngủ; đo trên target thật | `DEF` |
+| DEF-012 | Chống đảo priority và tick mới kiểm chứng trên Linux (`SCHED_FIFO`, host + qemu-aarch64) và POSIX giả lập tick; chưa chạy trên kernel FreeRTOS / uC/OS thật (port chỉ biên dịch). Bản TSan chờ mutex theo `CLOCK_REALTIME` (chỉnh giờ làm lệch thời gian chờ) | OSAL-008…011 | Chạy `test_osal` trên board / QEMU system có FreeRTOS | `DEF` |
 
 ## 21. Backlog – PLN
 
@@ -400,7 +412,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | PLN-006 | MAVLink v2; tách `communication/mavlink/messages/`; sinh code từ XML dialect; mission protocol | COMM-005, DD-02 | `PLN` |
 | PLN-007 | Service bất đồng bộ kiểu yêu cầu/phản hồi (cặp event có `request_id`) | MSG-003 | `PLN` |
 | PLN-008 | Mô hình executor: sản phẩm gán module vào nhiều thread ứng dụng | APP-002, SMP | `PLN` |
-| PLN-009 | Giải quyết DEF-001 … DEF-008, DEF-011 | DEF | `PLN` |
+| PLN-009 | Giải quyết DEF-001 … DEF-008, DEF-011, DEF-012 | DEF | `PLN` |
 | PLN-010 | Chạy trên phần cứng thật: ZCU102 (APU + RPU), board QNX, STM32F407, board FPGA có Nios II (DE10-Lite, DECA…) | VER-011 | `PLN` |
 | PLN-011 | Nios II đã ngừng phát triển (Intel khuyến nghị Nios V – RISC-V): cân nhắc target Nios V (HAL tương tự, CPU RISC-V) | TGT-007 | `PLN` |
 | PLN-012 | Nios II: target FreeRTOS (port `portable/GCC/NiosII`), lwIP qua Triple-Speed Ethernet | TGT-007 | `PLN` |
@@ -414,6 +426,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | `test_utils.cpp` | `utils_crc_known_vectors`, `utils_format_fixed`, `utils_ring_buffer_spsc` | UTIL-001, UTIL-002, UTIL-003 |
 | `test_buffer.cpp` | `buffer_pool_picks_smallest_fitting_class_and_falls_back`, `buffer_reference_counting_shares_memory`, `buffer_chain_of_pools`, `buffer_released_after_bus_queue_and_listeners`, `buffer_lifecycle_through_module_manager` | MSG-004, MEM-005, APP-002 |
 | `test_osal.cpp` | `osal_queue_fifo_and_timeout`, `osal_thread_consumes_queue`, `osal_semaphore_respects_max_and_timeouts`, `osal_mutex_try_lock_from_other_thread`, `osal_thread_restart_reuses_resources`, `osal_critical_section_nests` | OSAL-001, OSAL-003, OSAL-004 |
+| | `osal_tick_conversion_rounds_up_and_scales`, `osal_timeouts_measure_time_not_attempts`, `osal_mutex_priority_inheritance_under_sched_fifo` | OSAL-008, OSAL-010, OSAL-009 |
 | `test_memory.cpp` | `memory_priority_levels`, `memory_stack_pool_only_during_startup`, `memory_heap_guard_detects_allocation_after_startup`, `memory_thread_registry_reports_config` | PRIO-001, MEM-003, MEM-001, PRIO-003 |
 | `test_event_bus.cpp` | `event_bus_routes_by_id_and_wildcard` | MSG-001, MSG-003 |
 | `test_param_store.cpp` | `param_store_validation_and_events`, `param_store_persistence_with_crc` | SVC-001 |
@@ -437,10 +450,12 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | | `sensor_scheduler_fault_and_recovery_events`, `sensor_scheduler_validation`, `sensor_task_adapts_interface_method`, `sensor_hub_real_threads_and_start_failure_cleanup` | SNS-005, SNS-009, SNS-001, SNS-007 |
 | `test_sensor_blocking.cpp` | `sensor_blocking_task_must_own_its_group`, `sensor_stream_task_parses_across_reads_and_resyncs`, `sensor_blocking_drdy_fault_recovery_and_stop_latency`, `sensor_blocking_fast_failure_backs_off` | SNS-003, SNS-004, SNS-005, SNS-006 |
 | `test_sensor_config.cpp` | `tmp102_apply_rate_extended_shutdown_and_decoding` | DEV-003 |
+| | `sensor_slicing_is_tick_aware`, `sensor_config_priority_inversion_is_bounded` | SNS-022, SNS-023 |
 | | `sensor_config_applies_immediately_not_at_next_tick`, `sensor_config_never_interleaves_with_a_read`, `sensor_config_busy_when_device_held_too_long_and_settle_discard`, `sensor_config_reaches_blocking_task_within_a_slice` | SNS-011 … SNS-016 |
 | | `sensor_period_change_takes_effect_immediately`, `sensor_param_binding_applies_saved_and_changed_params_immediately` | SNS-017, SNS-018, SVC-001 |
 | | `sensor_config_next_sample_waits_for_the_tick_and_runs_on_sampler`, `sensor_config_next_sample_coalesces_is_superseded_and_settles`, `sensor_config_next_sample_on_blocking_task_waits_for_the_next_sample_not_a_slice`, `sensor_param_binding_next_sample_does_not_block_the_publisher` | SNS-019 … SNS-021, SNS-018 |
 | `test_output.cpp` | `output_direct_mode_arm_and_command`, `output_direct_no_output_after_force_safe_returns`, `output_deadman_forces_safe_and_new_command_resumes`, `output_servo_runs_its_own_pid_and_converges`, `output_threaded_deadman_runs_on_own_thread`, `output_hub_supervisor_detects_stall_and_deadman_with_real_threads`, `output_hub_start_failure_leaves_everything_safe`, `output_classes_failsafe_and_stall_policy_differ` | ACT-001 … ACT-012 |
+| | `output_force_safe_wins_priority_inversion` | ACT-015 |
 | `test_led_output.cpp` | `led_patterns_levels`, `led_output_is_an_indicator_driving_all_leds_in_one_frame`, `led_indicator_survives_failsafe_and_turns_off_at_shutdown` | SVC-006, ACT-003, ACT-012…014 |
 
 ## 23. Lịch sử bàn giao (PR → yêu cầu)
@@ -459,4 +474,5 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#8](https://github.com/tractoan/EmbededFramework/pull/8) | Tài liệu yêu cầu | SRC-16 |
 | [#9](https://github.com/tractoan/EmbededFramework/pull/9) | Hỗ trợ Intel Nios II + uC/OS-II; sửa vùng găng port uC/OS-II | SRC-17, OSAL-007, HAL-012…016, TGT-006/007 |
 | [#10](https://github.com/tractoan/EmbededFramework/pull/10) | Gộp output: `Actuator` → `Output`, `OutputClass` Actuator/Indicator, LED là output, giám sát chỉ khi cần; `CommandOutput` → `CommandReply` | SRC-18, DD-08, ACT-001…014, SVC-003/006/007, APP-007 |
-| (PR này) | Cấu hình cảm biến áp dụng ngay: khóa thiết bị theo task, `SensorConfigurator`, chờ theo lát cho task chặn, đổi chu kỳ ngay, settling; `kParamsLoaded`; `SensorParamBinding`; cấu hình TMP102; tùy chọn chờ nhịp `ApplyMode::NextSample` | SRC-19/20, DD-09/10, SNS-011…021, DEV-003, SVC-001 |
+| [#11](https://github.com/tractoan/EmbededFramework/pull/11) | Cấu hình cảm biến áp dụng ngay: khóa thiết bị theo task, `SensorConfigurator`, chờ theo lát cho task chặn, đổi chu kỳ ngay, settling; `kParamsLoaded`; `SensorParamBinding`; cấu hình TMP102; tùy chọn chờ nhịp `ApplyMode::NextSample` | SRC-19/20, DD-09/10, SNS-011…021, DEV-003, SVC-001 |
+| (PR này) | Tick/thời gian chờ đúng trên RTOS (ms → tick làm tròn lên, `tick_ms()`, chia lát theo tick, giả lập tick trên POSIX); chống đảo priority khi chờ khóa (mutex POSIX PI, chờ block thật, PIP uC/OS-II tùy chọn) | SRC-21, DD-11, OSAL-008…012, SNS-013/022/023, ACT-015, DEF-003/011/012, VER-004/010/013 |

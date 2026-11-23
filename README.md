@@ -336,7 +336,7 @@ Vì sao "ngay" mà vẫn an toàn:
 
 - **Task định kỳ**: `configure()` chỉ phải chờ tối đa **một lần đọc** đang dở (không chờ tới nhịp kế tiếp – với
   chu kỳ 1000 ms vẫn áp dụng trong ~0 ms).
-- **Task chặn / dòng byte**: chờ dữ liệu theo **lát 10 ms** (`SensorTaskBase::kSliceMs`), nhả khóa giữa các lát
+- **Task chặn / dòng byte**: chờ dữ liệu theo **lát 10 ms** (`SensorTaskBase::slice_ms()` = max(10 ms, 2 tick)), nhả khóa giữa các lát
   → cấu hình chen vào trong ≤ 1 lát dù timeout là 500 ms. Driver phải tôn trọng `timeout_ms` (driver trả
   `Timeout` sớm hơn timeout được coi là không biết chờ và vòng lát dừng lại).
 - **Công bằng hai chiều**: luồng lấy mẫu thấy có cấu hình đang chờ thì nhường 1 ms sau khi nhả khóa; ngược lại
@@ -458,7 +458,35 @@ vùng RAM riêng). Mỗi port ánh xạ tuyến tính 16 mức sang priority nat
 | FreeRTOS | `configMAX_PRIORITIES-1` … `tskIDLE_PRIORITY` (số lớn = cao) | – |
 | uC/OS-II | `EP_UCOS2_PRIO_TOP` (4) … tăng `EP_UCOS2_PRIO_STRIDE` (3) mỗi mức (số nhỏ = cao); tối đa STRIDE task cùng mức (priority native duy nhất) | kiểm tra lúc build so với `OS_LOWEST_PRIO` |
 | uC/OS-III | `EP_UCOS3_PRIO_TOP` (4) … +1 mỗi mức; nhiều task cùng mức chạy round-robin | kiểm tra lúc build so với `OS_CFG_PRIO_MAX` |
-| POSIX (Linux, QNX) | Mặc định bỏ qua (chỉ ghi nhận để hiển thị). Với `EP_POSIX_REALTIME=1` (target `zynqmp_a53_linux`, `qnx`): `SCHED_FIFO` 85 … 10 (`EP_POSIX_RT_PRIO_BASE + EP_POSIX_RT_PRIO_STEP·mức`, mặc định 10 + 5·mức); thiếu quyền thì giữ chính sách mặc định và target in cảnh báo | Linux: `CAP_SYS_NICE` hoặc root. QNX: priority > 63 cần `PROCMGR_AID_PRIORITY` (root). Target gọi thêm `mlockall` |
+| POSIX (Linux, QNX) | Mutex là `pthread_mutex` **`PTHREAD_PRIO_INHERIT`** (chờ có hạn: `pthread_mutex_clocklock` / QNX `pthread_mutex_timedlock_monotonic`). Priority mặc định bỏ qua (chỉ ghi nhận để hiển thị). Với `EP_POSIX_REALTIME=1` (target `zynqmp_a53_linux`, `qnx`): `SCHED_FIFO` 85 … 10 (`EP_POSIX_RT_PRIO_BASE + EP_POSIX_RT_PRIO_STEP·mức`, mặc định 10 + 5·mức); thiếu quyền thì giữ chính sách mặc định và target in cảnh báo | Linux: `CAP_SYS_NICE` hoặc root. QNX: priority > 63 cần `PROCMGR_AID_PRIORITY` (root). Target gọi thêm `mlockall` |
+
+#### Chống đảo priority và thời gian chờ theo tick
+
+- **Chờ khóa là chờ THẬT trên mutex** (`Mutex::try_lock(timeout)`), không "thử + ngủ": thread priority cao đang
+  chờ thì OS nâng priority thread giữ khóa (priority inheritance) → thread priority trung bình không chen vào được.
+  Áp dụng cho `SensorConfigurator::configure()` (khóa thiết bị) và `Output::force_safe()` (khóa I/O, ≤ 5 ms).
+  Đo trên Linux `SCHED_FIFO`, một CPU, thread trung bình quay 400 ms: bên priority cao lấy được khóa sau 20 ms
+  (đúng phần việc còn lại của bên giữ khóa); cách cũ "thử + ngủ": không lấy được trong 300 ms.
+- Priority inheritance theo port: FreeRTOS, uC/OS-III, POSIX (Linux/QNX) – có sẵn. **uC/OS-II**: mutex chỉ chống
+  đảo priority khi có PIP riêng; bật bằng `EP_UCOS2_MUTEX_PIP_COUNT=N` (N mutex tạo đầu tiên nhận PIP
+  `EP_UCOS2_MUTEX_PIP_FIRST…`, phải cao hơn mọi task: `< EP_UCOS2_PRIO_TOP` – tăng `EP_UCOS2_PRIO_TOP` để có chỗ).
+  Mặc định tắt (N = 0): giữ cấu hình priority hiện có.
+- **ms → tick làm tròn LÊN, tối thiểu 1 tick** ở mọi port (`osal/detail/ticks.hpp`). Trước đây FreeRTOS dùng
+  `pdMS_TO_TICKS` (làm tròn xuống): `sleep_ms(1)` = 0 tick ở tick < 1000 Hz, `now_ms()` = 0 ở tick > 1 kHz.
+- `osal::tick_ms()`: chu kỳ tick. Lần chờ N tick kết thúc ở ranh giới tick, có thể sớm hơn yêu cầu tới gần một
+  tick; task chặn chờ theo lát `slice_ms() = max(10 ms, 2 tick)` và chỉ coi driver là "không biết chờ" khi trả
+  về sớm hơn mức một tick.
+- Mọi thời hạn chờ đo bằng thời gian, không đếm số lần thử.
+
+Chạy cả bộ test như trên RTOS tick thô (port POSIX giả lập tick: `now_ms()` lượng tử hóa, chờ/ngủ kết thúc ở
+ranh giới tick):
+
+```bash
+cmake -S . -B build-tick10 -DEP_POSIX_TICK_MS=10
+```
+```bash
+cmake --build build-tick10 -j && ./build-tick10/tests/ep_tests
+```
 
 ---
 
@@ -727,7 +755,9 @@ việc nối nền tảng với ứng dụng chỉ diễn ra ở `main.cpp` thư
    (tham khảo `osal_freertos.cpp`, `osal_ucos2.cpp`, `osal_ucos3.cpp`).
 3. Đặt `EP_OSAL_PORT=<os>` trong file target (`cmake/targets/*.cmake`). `Queue<T,N>` tự động hoạt động vì được viết trên Mutex/Semaphore.
 4. Chạy `tests/test_osal.cpp` trên port mới: các test `osal_*` kiểm tra đúng những ngữ nghĩa mà mọi port phải giữ
-   (`kNoWait` không chặn, timeout có hạn, semaphore không vượt `max`, tạo/join thread lặp lại, vùng găng lồng nhau).
+   (`kNoWait` không chặn, timeout có hạn đo theo thời gian, semaphore không vượt `max`, tạo/join thread lặp lại,
+   vùng găng lồng nhau). Đổi ms ↔ tick bằng `osal/detail/ticks.hpp` (làm tròn lên); cài `tick_ms()`; `Mutex` phải
+   block thật khi chờ và có priority inheritance nếu OS hỗ trợ.
 
 Bảng ánh xạ của các port hiện có:
 
@@ -735,7 +765,8 @@ Bảng ánh xạ của các port hiện có:
 |---|---|---|---|
 | Chờ mãi / không chờ | `portMAX_DELAY` / 0 | timeout `0` / `OSSemAccept`, `OSMutexAccept` | timeout `0` + `BLOCKING` / `NON_BLOCKING` |
 | Priority (16 mức logic) | ánh xạ tuyến tính, chia sẻ | **duy nhất mỗi task** → mỗi mức một dải `EP_UCOS2_PRIO_STRIDE` priority, port lấy chỗ trống | 1 số / mức, round-robin (`EP_UCOS3_PRIO_TOP`) |
-| Mutex | mutex có kế thừa priority | `OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS)`, hoặc semaphore nhị phân nếu bản cũ | `OS_MUTEX` |
+| Mutex | mutex có kế thừa priority | `OSMutexCreate(PIP)` cho `EP_UCOS2_MUTEX_PIP_COUNT` mutex đầu tiên, còn lại `OS_PRIO_MUTEX_CEIL_DIS` (không chống đảo priority); semaphore nhị phân nếu bản cũ | `OS_MUTEX` (kế thừa priority) |
+| ms → tick | làm tròn lên, ≥ 1 tick (không dùng `pdMS_TO_TICKS`) | làm tròn lên, ≥ 1 tick | làm tròn lên, ≥ 1 tick |
 | Stack khi `stack_mem == nullptr` | vùng stack tĩnh chung + `xTaskCreateStatic` | vùng stack tĩnh chung | vùng stack tĩnh chung |
 | Kết thúc thread / `join` | semaphore `done` + `vTaskDelete(NULL)` | `done` + `OSTaskDel(OS_PRIO_SELF)` | `done`, task tự treo, `join` gọi `OSTaskDel` (TCB nằm trong `Thread`) |
 | Vùng găng | `taskENTER_CRITICAL` | `OS_CPU_SR_Save/Restore` (`OS_CRITICAL_METHOD == 3`) | `CPU_SR_Save/Restore` (uC/CPU) |

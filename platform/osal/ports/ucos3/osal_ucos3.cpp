@@ -14,6 +14,7 @@
 //   - Mọi object OSAL phải được tạo SAU OSInit() (target::init gọi OSInit đầu tiên).
 #include <cstdint>
 
+#include "osal/detail/ticks.hpp"
 #include "osal/memory.hpp"
 #include "osal/osal.hpp"
 
@@ -31,7 +32,7 @@ namespace {
 CPU_INT32U tick_rate() { return OSCfg_TickRate_Hz; }
 
 OS_TICK to_ticks(std::uint32_t ms) {
-    std::uint64_t t = (static_cast<std::uint64_t>(ms) * tick_rate() + 999u) / 1000u;
+    std::uint64_t t = detail::ms_to_ticks_ceil(ms, tick_rate());
     if (t == 0) t = 1;                      // 0 = chờ mãi -> tối thiểu 1 tick
     if (t > 0xFFFFFFFEu) t = 0xFFFFFFFEu;
     return static_cast<OS_TICK>(t);
@@ -176,8 +177,10 @@ std::uint64_t now_ms() {
         last  = t;
         ticks = high | t;
     }
-    return ticks * 1000u / tick_rate();
+    return detail::ticks_to_ms(ticks, tick_rate());
 }
+
+std::uint32_t tick_ms() { return detail::tick_period_ms(tick_rate()); }
 
 void sleep_ms(std::uint32_t ms) {
     if (ms == 0) {

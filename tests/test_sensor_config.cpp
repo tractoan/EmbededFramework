@@ -2,6 +2,7 @@
 // nối tham số -> cấu hình (SensorParamBinding, SensorPeriodBinding).
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <thread>
 
@@ -9,6 +10,7 @@
 #include "mocks.hpp"
 #include "osal/semaphore.hpp"
 #include "osal/time.hpp"
+#include "rt_inversion.hpp"
 #include "services/sensor_param_binding.hpp"
 #include "services/sensor_scheduler.hpp"
 #include "test_framework.hpp"
@@ -191,7 +193,8 @@ TEST(sensor_config_never_interleaves_with_a_read) {
     const std::uint32_t during = topic.sequence() - before;
     group.stop();
     std::printf("    continuous configure for 100 ms: %u samples still taken (read = 2 ms), %d busy\n", during, busy);
-    CHECK(during >= 10);
+    // Mỗi lần nhường là một lần ngủ ≥ 1 tick: tick thô (RTOS 100 Hz) thì ít mẫu hơn, nhưng vẫn không bị bỏ đói.
+    CHECK(during >= (osal::tick_ms() == 1 ? 10u : 3u));
     CHECK_EQ(busy, 0);
     CHECK_EQ(dev.overlaps.load(), 0);
 }
@@ -204,7 +207,12 @@ TEST(sensor_config_busy_when_device_held_too_long_and_settle_discard) {
     dev.read_us = 200000;                                     // một lần đọc "kẹt" 200 ms
     std::thread reader([&] { task.sample(&osal::now_ms); });
     CHECK(wait_until([&] { return dev.inside.load(); }));
+    const auto tb = std::chrono::steady_clock::now();
     CHECK(conf.configure(7) == core::Status::Busy);           // không chờ quá lock_timeout_ms
+    const std::uint64_t busy_after = ms_since(tb);
+    std::printf("    configure() gave up after %lu ms (lock_timeout_ms = 20, tick %u ms)\n",
+                static_cast<unsigned long>(busy_after), osal::tick_ms());
+    CHECK(busy_after + osal::tick_ms() >= 20 && busy_after <= 20 + 2 * osal::tick_ms() + 10);   // đo THỜI GIAN
     CHECK_EQ(conf.failures(), 1u);
     reader.join();
     dev.read_us = 0;
@@ -461,4 +469,56 @@ TEST(sensor_param_binding_next_sample_does_not_block_the_publisher) {
     task.sample(&osal::now_ms);                                   // nhịp kế tiếp
     CHECK_EQ(dev.value.load(), 4);
     CHECK(core::is_ok(conf.last_status()));
+}
+
+TEST(sensor_slicing_is_tick_aware) {
+    using B = svc::SensorTaskBase;
+    const std::uint32_t tick = osal::tick_ms();
+    CHECK(B::slice_ms() >= B::kSliceMs && B::slice_ms() >= 2 * tick);
+    const std::uint32_t w = B::slice_ms();                     // lát thực tế (≥ 2 tick)
+    CHECK(B::returned_early(100, 100, w));                     // trả về ngay: driver không chờ
+    CHECK(!B::returned_early(100, 100 + w, w));                // chờ đủ
+    CHECK(!B::returned_early(100, 100 + w - tick, w));         // ngắn hơn tới một tick (ranh giới tick): vẫn là chờ
+}
+
+TEST(sensor_config_priority_inversion_is_bounded) {
+#if defined(EP_TEST_HAVE_RT)
+    // Luồng lấy mẫu priority thấp đang đọc (giữ khóa thiết bị), thread priority trung bình chiếm CPU,
+    // thread cấu hình priority cao gọi configure(): phải lấy được khóa nhờ priority inheritance.
+    struct SpinDevice {
+        core::Status read(std::int32_t& out) {
+            signal_();
+            rt::hold_work(20);
+            out = 1;
+            return core::Status::Ok;
+        }
+        core::Status apply(const int& v) {
+            value = v;
+            return core::Status::Ok;
+        }
+        std::function<void()> signal_;
+        std::atomic<int> value{0};
+    };
+    SpinDevice dev;
+    msg::Topic<std::int32_t> topic;
+    svc::SensorTask<SpinDevice, std::int32_t, &SpinDevice::read> task("spin", dev, topic, 1000);
+    svc::SensorConfigurator<SpinDevice, int, &SpinDevice::apply> conf(task, dev, 0, /*lock_timeout_ms*/ 300);
+    const rt::Result r = rt::run_inversion(
+        [&](auto signal) {
+            dev.signal_ = signal;
+            task.sample(&osal::now_ms);
+        },
+        [&] { return core::is_ok(conf.configure(5)); });
+    if (!r.ran) {
+        std::printf("    skipped: no SCHED_FIFO permission\n");
+        return;
+    }
+    std::printf("    priority inversion: configure() succeeded after %lu ms (sampler needs 20 ms CPU, hog 400 ms)\n",
+                static_cast<unsigned long>(r.waited_ms));
+    CHECK(r.grabbed);
+    CHECK(r.waited_ms < 150);   // thử + ngủ (không PI): Busy sau 300 ms
+    CHECK_EQ(dev.value.load(), 5);
+#else
+    std::printf("    skipped: not Linux\n");
+#endif
 }
