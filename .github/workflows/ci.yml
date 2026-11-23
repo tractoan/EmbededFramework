@@ -39,9 +39,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
+        timeout-minutes: 10
         run: |
+          # ubuntu-24.04: trigger man-db khi cài gói có thể chạy hàng chục phút -> tắt
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get update -q
-          sudo apt-get install -y -q cmake g++ python3 ${{ matrix.apt }}
+          sudo apt-get install -y -q --no-install-recommends cmake g++ python3 ${{ matrix.apt }}
       - name: Allow ThreadSanitizer mappings
         # GCC 13 TSan không chạy được với vm.mmap_rnd_bits mặc định cao của kernel 6.x
         run: sudo sysctl -w vm.mmap_rnd_bits=28
@@ -67,15 +71,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
+        timeout-minutes: 10
         run: |
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
           sudo apt-get update -q
-          sudo apt-get install -y -q cmake g++ python3 gcc-arm-none-eabi libnewlib-arm-none-eabi
+          sudo apt-get install -y -q --no-install-recommends cmake g++ python3 gcc-arm-none-eabi libnewlib-arm-none-eabi
       - name: Cache third-party sources
         uses: actions/cache@v4
         with:
           path: .deps/src
           key: deps-${{ hashFiles('tools/ci/fetch_deps.sh') }}
       - name: Fetch pinned third-party BSP sources
+        timeout-minutes: 10
         run: tools/ci/fetch_deps.sh .deps
       - name: Verify
         run: tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
