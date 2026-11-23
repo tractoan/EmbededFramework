@@ -31,6 +31,8 @@ JOBS=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 STRICT=${STRICT:-0}
 mkdir -p "$BUILD_ROOT"
 BUILD_ROOT=$(cd "$BUILD_ROOT" && pwd)
+# Đường dẫn tuyệt đối: DEPS được truyền vào cờ -I / CMake, chạy trong thư mục build khác
+[ -d "$DEPS" ] && DEPS=$(cd "$DEPS" && pwd)
 
 declare -a RESULTS=()
 FAILED=0
@@ -40,6 +42,13 @@ result() {   # result <job> <PASS|FAIL|SKIP> <chi tiết>
     RESULTS+=("$(printf '%-17s %-5s %s' "$1" "$2" "$3")")
     if [ "$2" = FAIL ] || { [ "$2" = SKIP ] && [ "$STRICT" = 1 ]; }; then FAILED=1; fi
     printf '[%s] %s %s\n' "$2" "$1" "$3"
+    if [ "$2" = FAIL ] && [ -s "$LOG" ]; then   # log CI phải tự đủ để chẩn đoán (không cần tải artifact)
+        echo "---- $1: first errors in $LOG ----"
+        grep -nE 'error|FAIL|undefined reference|\*\*\*' "$LOG" | head -25
+        echo "---- $1: last lines ----"
+        tail -15 "$LOG"
+        echo "----"
+    fi
 }
 need() {     # need <job> <lệnh>...: SKIP job nếu thiếu công cụ
     local j=$1
