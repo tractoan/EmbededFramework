@@ -13,8 +13,15 @@
 //   - Không cấp phát stack động -> ThreadConfig::stack_mem == nullptr thì lấy từ vùng stack tĩnh
 //     chung của OSAL (osal::allocate_stack, chỉ trong giai đoạn khởi động).
 //   - Mọi object OSAL phải được tạo SAU OSInit() (target::init gọi OSInit đầu tiên).
+//   - Chống đảo priority: mutex uC/OS-II chỉ nâng priority người giữ khóa lên một PIP (priority riêng, cao hơn
+//     MỌI task dùng mutex đó, mỗi mutex một PIP). Mặc định OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS): KHÔNG chống
+//     đảo priority. Bật bằng EP_UCOS2_MUTEX_PIP_COUNT = N: N mutex tạo ĐẦU TIÊN nhận PIP
+//     EP_UCOS2_MUTEX_PIP_FIRST .. FIRST+N-1, phải nằm trên dải task (< EP_UCOS2_PRIO_TOP); mutex sau đó: không
+//     PIP. Tăng EP_UCOS2_PRIO_TOP để có chỗ (0..3 Micrium khuyến nghị để dành). PIP không được thu hồi khi
+//     mutex bị hủy (object OSAL sống suốt chương trình).
 #include <cstdint>
 
+#include "osal/detail/ticks.hpp"
 #include "osal/memory.hpp"
 #include "osal/osal.hpp"
 
@@ -32,6 +39,16 @@
 #error "EP_UCOS2_PRIO_TOP/STRIDE vượt quá OS_LOWEST_PRIO: tăng OS_LOWEST_PRIO hoặc giảm STRIDE"
 #endif
 
+#ifndef EP_UCOS2_MUTEX_PIP_COUNT
+#define EP_UCOS2_MUTEX_PIP_COUNT 0u
+#endif
+#ifndef EP_UCOS2_MUTEX_PIP_FIRST
+#define EP_UCOS2_MUTEX_PIP_FIRST (EP_UCOS2_PRIO_TOP - EP_UCOS2_MUTEX_PIP_COUNT)
+#endif
+#if EP_UCOS2_MUTEX_PIP_COUNT > 0u && (EP_UCOS2_MUTEX_PIP_FIRST + EP_UCOS2_MUTEX_PIP_COUNT > EP_UCOS2_PRIO_TOP)
+#error "PIP của mutex phải cao hơn mọi task: EP_UCOS2_MUTEX_PIP_FIRST + COUNT <= EP_UCOS2_PRIO_TOP"
+#endif
+
 #if OS_MUTEX_EN > 0u && OS_MUTEX_ACCEPT_EN > 0u && defined(OS_PRIO_MUTEX_CEIL_DIS)
 #define EP_UCOS2_USE_MUTEX 1
 #else
@@ -43,7 +60,7 @@ namespace osal {
 namespace {
 
 INT32U to_ticks(std::uint32_t ms) {
-    std::uint64_t t = (static_cast<std::uint64_t>(ms) * OS_TICKS_PER_SEC + 999u) / 1000u;
+    std::uint64_t t = detail::ms_to_ticks_ceil(ms, OS_TICKS_PER_SEC);
     if (t == 0) t = 1;                      // 0 = chờ mãi trong uC/OS-II -> tối thiểu 1 tick
     if (t > 0xFFFFFFFEu) t = 0xFFFFFFFEu;
     return static_cast<INT32U>(t);
@@ -69,7 +86,20 @@ INT8U band_base(Priority p) {
 Mutex::Mutex() {
 #if EP_UCOS2_USE_MUTEX
     INT8U err = OS_ERR_NONE;
-    h_.event  = OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS, &err);
+    h_.event  = nullptr;
+#if EP_UCOS2_MUTEX_PIP_COUNT > 0u
+    static INT8U next_pip = 0u;   // số PIP đã cấp
+    INT8U pip             = 0xFFu;
+    {
+        CriticalSection cs;
+        if (next_pip < EP_UCOS2_MUTEX_PIP_COUNT) pip = static_cast<INT8U>(EP_UCOS2_MUTEX_PIP_FIRST + next_pip++);
+    }
+    if (pip != 0xFFu) {
+        h_.event = OSMutexCreate(pip, &err);
+        if (err != OS_ERR_NONE) h_.event = nullptr;   // PIP đang bị task chiếm -> mutex không PIP
+    }
+#endif
+    if (h_.event == nullptr) h_.event = OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS, &err);
 #else
     h_.event = OSSemCreate(1u);
 #endif
@@ -211,8 +241,10 @@ std::uint64_t now_ms() {
         last  = t;
         ticks = high | t;
     }
-    return ticks * 1000u / OS_TICKS_PER_SEC;
+    return detail::ticks_to_ms(ticks, OS_TICKS_PER_SEC);
 }
+
+std::uint32_t tick_ms() { return detail::tick_period_ms(OS_TICKS_PER_SEC); }
 
 void sleep_ms(std::uint32_t ms) {
     if (ms == 0) {

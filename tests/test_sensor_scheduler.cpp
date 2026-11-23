@@ -236,7 +236,9 @@ TEST(sensor_hub_real_threads_and_start_failure_cleanup) {
         CHECK(!group.running());
         const std::uint32_t n = t.sequence();
         std::printf("    hub: %u samples in ~80 ms at 5 ms period\n", n);
-        CHECK(n >= 10 && n <= 18);
+        // Chu kỳ 5 ms ngắn hơn một tick thô (RTOS 100 Hz) thì thực tế là một tick: kỳ vọng theo chu kỳ hiệu dụng.
+        const std::uint32_t eff = osal::tick_ms() > 5 ? osal::tick_ms() : 5u;
+        CHECK(n >= 50 / eff && n <= 18);
     }
     {   // nhóm thứ hai không có task -> start lỗi -> nhóm thứ nhất đã chạy phải được dừng
         svc::SensorScheduler g1, g2;

@@ -94,18 +94,21 @@ enum class ApplyMode : std::uint8_t { Immediate, NextSample };
 
 // Nền chung của các adapter: KHÓA THIẾT BỊ, chu kỳ đổi được lúc chạy, bỏ mẫu sau khi đổi cấu hình.
 // Lấy mẫu và cấu hình (SensorConfigurator) không bao giờ chạm thiết bị cùng lúc: mỗi lần đọc giữ khóa,
-// cấu hình chen vào GIỮA hai lần đọc – không chờ nhịp lấy mẫu kế tiếp. Task chặn chờ theo lát kSliceMs
-// và nhả khóa giữa các lát -> cấu hình chờ tối đa ~kSliceMs.
+// cấu hình chen vào GIỮA hai lần đọc – không chờ nhịp lấy mẫu kế tiếp. Task chặn chờ theo lát slice_ms()
+// và nhả khóa giữa các lát -> cấu hình chờ tối đa ~một lát.
 class SensorTaskBase : public ISensorTask {
 public:
-    static constexpr std::uint32_t kSliceMs = 10;
+    static constexpr std::uint32_t kSliceMs = 10;   // lát chờ danh định; thực tế slice_ms() = max(kSliceMs, 2 tick)
+    static std::uint32_t slice_ms();
+    // Lần chờ wait_ms (bắt đầu start, kết thúc end) trả về SỚM hơn mức một tick: driver không biết chờ.
+    static bool returned_early(std::uint64_t start, std::uint64_t end, std::uint32_t wait_ms);
 
     std::uint32_t period_ms() const override { return period_.load(); }
     // Đổi chu kỳ (task chặn: timeout) – có hiệu lực NGAY: đánh thức scheduler để tính lại lịch.
     core::Status set_period_ms(std::uint32_t ms);
 
-    // Khóa thiết bị cho CẤU HÌNH, chờ tối đa timeout_ms (thử không chờ + nghỉ 1 ms: hành vi như nhau mọi OS,
-    // TSan theo dõi được). Công bằng hai chiều: bên đang chờ báo hiệu, bên vừa nhả khóa nhường một nhịp ngắn –
+    // Khóa thiết bị cho CẤU HÌNH, chờ tối đa timeout_ms – block thật trên mutex (priority inheritance của OS
+    // có tác dụng). Công bằng hai chiều: bên đang chờ báo hiệu, bên vừa nhả khóa nhường một nhịp ngắn –
     // task chặn không giành lại khóa ngay giữa hai lát khi có cấu hình chờ, và cấu hình liên tục không bỏ đói
     // việc lấy mẫu.
     bool lock_device(std::uint32_t timeout_ms);
@@ -180,7 +183,7 @@ private:
 };
 
 // Chặn: driver có hàm đọc chờ dữ liệu với timeout, vd. chờ semaphore do ISR DRDY give_from_isr().
-// Read trả Ok khi có mẫu, Timeout khi hết thời gian chờ. Gọi Read theo lát kSliceMs (nhả khóa giữa các lát).
+// Read trả Ok khi có mẫu, Timeout khi hết thời gian chờ. Gọi Read theo lát slice_ms() (nhả khóa giữa các lát).
 template <typename Device, typename Sample, core::Status (Device::*Read)(Sample&, std::uint32_t)>
 class BlockingSensorTask final : public SensorTaskBase {
 public:
@@ -194,7 +197,8 @@ public:
         for (bool first = true;; first = false) {
             const std::uint64_t now  = clock();
             const std::uint32_t left = now < deadline ? static_cast<std::uint32_t>(deadline - now) : 0u;
-            const std::uint32_t wait = left < kSliceMs ? left : kSliceMs;
+            const std::uint32_t slice = slice_ms();
+            const std::uint32_t wait  = left < slice ? left : slice;
             Sample s{};
             core::Status st;
             {
@@ -207,7 +211,7 @@ public:
                 return st;
             }
             if (st != core::Status::Timeout || left == 0 || clock() >= deadline) return st;   // lỗi thật / hết hạn
-            if (clock() < now + wait) return st;   // Timeout trả về SỚM: driver không chờ -> không quay bận
+            if (returned_early(now, clock(), wait)) return st;   // Timeout trả về SỚM: driver không chờ -> không quay bận
         }
     }
 
@@ -221,7 +225,7 @@ private:
 // Parser (thường ở lớp device: NMEA/UBX, SBUS/CRSF...) chỉ cần:  bool feed(std::uint8_t byte, Sample& out);
 //   trả true khi `out` vừa được điền một mẫu hoàn chỉnh; parser tự giữ trạng thái giữa các lần gọi
 //   (mẫu bị cắt ngang giữa hai lần đọc vẫn ghép đúng). Nhiều mẫu trong một lần đọc: publish từng mẫu.
-// Đọc theo lát kSliceMs, giữ khóa thiết bị (UART + parser) trong mỗi lát.
+// Đọc theo lát slice_ms(), giữ khóa thiết bị (UART + parser) trong mỗi lát.
 template <typename Parser, typename Sample>
 class StreamSensorTask final : public SensorTaskBase {
 public:
@@ -239,7 +243,8 @@ public:
         for (bool first = true; !got; first = false) {
             const std::uint64_t now  = clock();
             const std::uint32_t left = now < deadline ? static_cast<std::uint32_t>(deadline - now) : 0u;
-            const std::uint32_t wait = left < kSliceMs ? left : kSliceMs;
+            const std::uint32_t slice = slice_ms();
+            const std::uint32_t wait  = left < slice ? left : slice;
             std::size_t n;
             {
                 SamplingGuard g(*this);
@@ -258,7 +263,7 @@ public:
             if (got || left == 0) break;
             // 0 byte mà trả về SỚM hơn thời gian chờ: UART không chờ được (đóng/lỗi) -> dừng, không quay bận;
             // scheduler nghỉ phần còn lại của timeout.
-            if (n == 0 && clock() < now + wait) break;
+            if (n == 0 && returned_early(now, clock(), wait)) break;
         }
         return got ? core::Status::Ok : core::Status::Timeout;
     }

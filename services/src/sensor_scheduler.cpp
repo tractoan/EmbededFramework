@@ -20,17 +20,21 @@ core::Status SensorTaskBase::set_period_ms(std::uint32_t ms) {
 
 bool SensorTaskBase::lock_device(std::uint32_t timeout_ms) {
     config_waiting_.fetch_add(1);   // báo cho luồng lấy mẫu: nhường khóa giữa hai lát
-    bool ok = false;
-    for (std::uint32_t waited = 0;; ++waited) {
-        if (dev_mtx_.try_lock(osal::kNoWait)) {
-            ok = true;
-            break;
-        }
-        if (waited >= timeout_ms) break;
-        osal::sleep_ms(1);
-    }
+    // Chờ THẬT trên mutex (không thử + ngủ): OS biết thread này đang chờ khóa nên nâng priority luồng lấy mẫu
+    // đang giữ khóa (priority inheritance) – thread priority trung bình không chen vào làm cấu hình hết hạn.
+    const bool ok = dev_mtx_.try_lock(timeout_ms);
     config_waiting_.fetch_sub(1);
     return ok;
+}
+
+std::uint32_t SensorTaskBase::slice_ms() {
+    const std::uint32_t two_ticks = 2u * osal::tick_ms();   // ≥ 2 tick: phân biệt được "chờ đủ" với "trả về ngay"
+    return kSliceMs > two_ticks ? kSliceMs : two_ticks;
+}
+
+bool SensorTaskBase::returned_early(std::uint64_t start, std::uint64_t end, std::uint32_t wait_ms) {
+    // Chờ N tick trên RTOS có thể kết thúc sớm tới gần một tick (ranh giới tick) -> cho phép sai một tick.
+    return end + osal::tick_ms() < start + wait_ms;
 }
 
 void SensorTaskBase::unlock_device() {
