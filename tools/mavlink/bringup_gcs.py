@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phần mềm giao diện tối giản (dòng lệnh) cho firmware hw_bringup qua MAVLink.
+"""Phần mềm giao diện tối giản (dòng lệnh) cho firmware hw_bringup qua MAVLink v1.
 Dùng để thử firmware và làm mẫu cho phần mềm giao diện thật. Chỉ cần Python 3 (+ pyserial nếu dùng cổng COM).
 
   Mô phỏng (firmware ./build-bringup/firmware, cổng serial 0 = UDP 127.0.0.1:14555):
@@ -17,7 +17,8 @@ Lệnh:
   gnss "<lệnh>" [--baud B]     gửi lệnh cấu hình tới máy thu GNSS (SERIAL_CONTROL, tự thêm CR LF)
   params                       liệt kê tham số
   param-set <tên> <giá trị>    đổi tham số (PARAM_SET)
-  save                         lưu tham số (MAV_CMD_PREFLIGHT_STORAGE)
+  save                         lưu tham số (MAV_CMD_PREFLIGHT_STORAGE param1=1)
+  reset                        tham số về mặc định (MAV_CMD_PREFLIGHT_STORAGE param1=2; 'save' để ghi NV)
 """
 import argparse
 import math
@@ -202,7 +203,8 @@ def main():
             data = (' '.join(a.args) + '\r\n').encode() if a.args else b''
             for k in range(0, max(len(data), 1), 70):
                 chunk = data[k:k + 70]
-                gcs.send('SERIAL_CONTROL', device=1, flags=2 | 4, baudrate=a.gnss_baud if k == 0 else 0,
+                gcs.send('SERIAL_CONTROL', device=2, flags=2 | 4,   # SERIAL_CONTROL_DEV_GPS1 = 2
+                         baudrate=a.gnss_baud if k == 0 else 0,
                          count=len(chunk), data=list(chunk), target_system=gcs.tsys, target_component=gcs.tcomp)
             reply = b''
             for name, m, _, _ in gcs.messages(2.0):
@@ -225,6 +227,8 @@ def main():
                     break
         elif a.cmd == 'save':
             print('result', gcs.command(245, 1))
+        elif a.cmd == 'reset':
+            print('result', gcs.command(245, 2))   # tham số về mặc định (RAM); 'save' để ghi NV
         else:
             ap.error('unknown command ' + a.cmd)
     except KeyboardInterrupt:

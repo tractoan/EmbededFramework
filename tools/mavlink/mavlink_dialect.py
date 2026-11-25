@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""MAVLink v2 tối giản, chỉ dùng thư viện chuẩn Python: nạp định nghĩa bản tin từ XML,
-tính CRC_EXTRA, đóng/mở khung. Dùng cho công cụ thử nghiệm (bringup_gcs.py) và để kiểm tra chéo
-hằng số CRC_EXTRA/độ dài trong mã C++ của firmware:
+"""MAVLink v1 tối giản, chỉ dùng thư viện chuẩn Python: nạp định nghĩa bản tin từ XML (v1: bỏ các trường sau
+<extensions/>), tính CRC_EXTRA, đóng/mở khung. Dùng cho công cụ thử nghiệm (bringup_gcs.py) và để kiểm tra chéo
+độ dài / CRC_EXTRA của mã C do mavgen sinh (communication/mavlink/dialects/bringup/generated) và bảng message của
+giao thức (communication/mavlink/src/mavlink_v1.cpp) với XML:
 
     python3 tools/mavlink/mavlink_dialect.py --check
 """
@@ -52,9 +53,8 @@ class Field:
 class MessageDef:
     def __init__(self, msgid, name, fields):
         self.id, self.name = msgid, name
-        base = [f for f in fields if not f.extension]
-        ext = [f for f in fields if f.extension]
-        self.wire = sorted(base, key=lambda f: f.size, reverse=True) + ext   # sort ổn định
+        base = [f for f in fields if not f.extension]   # MAVLink v1: không có trường mở rộng
+        self.wire = sorted(base, key=lambda f: f.size, reverse=True)   # sort ổn định = thứ tự trên dây
         crc = x25((name + ' ').encode())
         for f in sorted(base, key=lambda f: f.size, reverse=True):
             crc = x25((f.base + ' ').encode(), crc)
@@ -120,9 +120,8 @@ class Codec:
 
     def encode(self, name, **values):
         d = self.defs[name]
-        payload = d.pack(**values).rstrip(b'\0') or b'\0'
-        hdr = struct.pack('<BBBBBBBHB', 0xFD, len(payload), 0, 0, self.seq, self.sysid, self.compid,
-                          d.id & 0xFFFF, d.id >> 16)
+        payload = d.pack(**values)   # v1: độ dài cố định
+        hdr = struct.pack('<BBBBBB', 0xFE, len(payload), self.seq, self.sysid, self.compid, d.id)
         self.seq = (self.seq + 1) & 0xFF
         crc = x25(bytes([d.crc_extra]), x25(hdr[1:] + payload))
         return hdr + payload + struct.pack('<H', crc)
@@ -132,24 +131,23 @@ class Codec:
         self.buf += data
         out = []
         while True:
-            i = self.buf.find(b'\xfd')
+            i = self.buf.find(b'\xfe')
             if i < 0:
                 self.buf.clear()
                 return out
             del self.buf[:i]
-            if len(self.buf) < 12:
+            if len(self.buf) < 8:
                 return out
-            plen, incompat = self.buf[1], self.buf[2]
-            total = 10 + plen + 2 + (13 if incompat & 1 else 0)
+            plen = self.buf[1]
+            total = 6 + plen + 2
             if len(self.buf) < total:
                 return out
-            msgid = self.buf[7] | (self.buf[8] << 8) | (self.buf[9] << 16)
-            d = self.defs.get(msgid)
+            d = self.defs.get(self.buf[5])
             frame = bytes(self.buf[:total])
-            if d is not None:
-                crc = x25(bytes([d.crc_extra]), x25(frame[1:10 + plen]))
-                if struct.unpack_from('<H', frame, 10 + plen)[0] == crc:
-                    out.append((d.name, d.unpack(frame[10:10 + plen]), frame[5], frame[6]))
+            if d is not None and d.length == plen:
+                crc = x25(bytes([d.crc_extra]), x25(frame[1:6 + plen]))
+                if struct.unpack_from('<H', frame, 6 + plen)[0] == crc:
+                    out.append((d.name, d.unpack(frame[6:6 + plen]), frame[3], frame[4]))
                     del self.buf[:total]
                     continue
                 self.crc_errors += 1
@@ -157,23 +155,44 @@ class Codec:
 
 
 def check():
-    """So CRC_EXTRA / độ dài trong mã C++ với giá trị tính từ XML."""
+    """So độ dài / CRC_EXTRA: XML <-> mã C mavgen đã commit <-> bảng message tự viết của giao thức v1."""
     defs = bringup_defs()
-    files = [os.path.join(ROOT, 'communication/mavlink2/include/mavlink2/common.hpp'),
-             os.path.join(ROOT, 'communication/mavlink2/dialects/bringup/include/mavlink2/bringup/messages.hpp')]
-    pat = re.compile(r'kId = (\d+);\s*static constexpr std::uint8_t kCrcExtra = (\d+);\s*'
-                     r'static constexpr std::size_t kLen = (\d+);')
     errors, n = 0, 0
-    for path in files:
-        for msgid, crc, length in pat.findall(open(path, encoding='utf-8').read()):
-            d = defs.get(int(msgid))
-            n += 1
-            if d is None:
-                print('unknown message id %s in %s' % (msgid, path))
-                errors += 1
-            elif d.crc_extra != int(crc) or d.length != int(length):
-                print('%s: C++ crc_extra=%s len=%s, XML crc_extra=%d len=%d' % (d.name, crc, length, d.crc_extra, d.length))
-                errors += 1
+
+    def compare(name, length, crc, where):
+        nonlocal errors, n
+        n += 1
+        d = defs.get(name)
+        if d is None:
+            print('%s: %s not in XML' % (where, name))
+            errors += 1
+        elif d.crc_extra != crc or d.length != length:
+            print('%s: %s crc_extra=%d len=%d, XML crc_extra=%d len=%d' % (where, name, crc, length, d.crc_extra, d.length))
+            errors += 1
+
+    gen = os.path.join(ROOT, 'communication/mavlink/dialects/bringup/generated')
+    seen = set()
+    for sub in ('common_subset', 'bringup'):
+        folder = os.path.join(gen, sub)
+        for fn in sorted(os.listdir(folder)):
+            if not fn.startswith('mavlink_msg_'):
+                continue
+            text = open(os.path.join(folder, fn), encoding='utf-8').read()
+            m = re.search(r'#define MAVLINK_MSG_ID_([A-Z0-9_]+) (\d+)\n', text)
+            name = m.group(1)
+            length = int(re.search(r'#define MAVLINK_MSG_ID_%s_LEN (\d+)' % name, text).group(1))
+            crc = int(re.search(r'#define MAVLINK_MSG_ID_%s_CRC (\d+)' % name, text).group(1))
+            compare(name, length, crc, 'generated/' + sub)
+            seen.add(name)
+    missing = sorted(k for k in defs if isinstance(k, str) and k not in seen)
+    if missing:
+        print('not generated (run tools/mavlink/generate_c.sh): ' + ', '.join(missing))
+        errors += len(missing)
+
+    proto = open(os.path.join(ROOT, 'communication/mavlink/src/mavlink_v1.cpp'), encoding='utf-8').read()
+    for camel, length, crc in re.findall(r'\{msgid::k(\w+), (\d+), (\d+)\}', proto):
+        name = re.sub(r'(?<!^)(?=[A-Z])', '_', camel).upper()   # ParamRequestRead -> PARAM_REQUEST_READ
+        compare(name, int(length), int(crc), 'mavlink_v1.cpp')
     print('checked %d message definitions, %d mismatch(es)' % (n, errors))
     return 1 if errors or n == 0 else 0
 

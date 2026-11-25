@@ -3,8 +3,8 @@
 //
 // Khung v1:  STX(0xFE) LEN SEQ SYSID COMPID MSGID PAYLOAD[LEN] CRC_LO CRC_HI
 // CRC = CRC-16/MCRF4XX trên LEN..PAYLOAD, rồi cộng thêm CRC_EXTRA của message (băm định nghĩa).
-// Chỉ các message trong bảng kMessages được nhận/gửi; message lạ bị bỏ (không kiểm được CRC).
-// Độ dài & CRC_EXTRA lấy từ định nghĩa common.xml (đối chiếu với pymavlink dialects/v10/common.py).
+// Nhận/gửi được: các message của giao thức (bảng kMessages, common.xml – đối chiếu pymavlink dialects/v10/common.py)
+// + bảng MessageSet của sản phẩm (dialect riêng, thường là bảng do mavgen sinh). Message lạ bị bỏ (không kiểm được CRC).
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -53,7 +53,30 @@ struct MessageInfo {
     std::uint8_t length;      // độ dài payload (v1: cố định)
     std::uint8_t crc_extra;
 };
-const MessageInfo* find_message(std::uint8_t id);
+const MessageInfo* find_message(std::uint8_t id);   // chỉ message của giao thức
+
+// Bảng message thêm của sản phẩm (dialect). Hai cách khai báo:
+//   - danh sách MessageInfo: {{180, 26, 112}, ...}
+//   - bảng 256 phần tử ĐÚNG như mavgen sinh (độ dài 0 = không có message):
+//       static const std::uint8_t kLen[256] = MAVLINK_MESSAGE_LENGTHS;   // <dialect>/<dialect>.h
+//       static const std::uint8_t kCrc[256] = MAVLINK_MESSAGE_CRCS;
+//       static const mavlink::MessageSet kSet{kLen, kCrc};
+class MessageSet {
+public:
+    constexpr MessageSet() = default;
+    constexpr MessageSet(const MessageInfo* list, std::size_t count) : list_(list), count_(count) {}
+    constexpr MessageSet(const std::uint8_t* lengths256, const std::uint8_t* crcs256) : lengths_(lengths256), crcs_(crcs256) {}
+    bool find(std::uint8_t id, MessageInfo& out) const;
+
+private:
+    const MessageInfo* list_    = nullptr;
+    std::size_t count_          = 0;
+    const std::uint8_t* lengths_ = nullptr;
+    const std::uint8_t* crcs_    = nullptr;
+};
+
+// Message của giao thức trước, rồi tới bảng của sản phẩm (extra có thể nullptr).
+bool lookup(std::uint8_t id, const MessageSet* extra, MessageInfo& out);
 
 // Khung đã giải mã; payload trỏ vào bộ đệm của Parser, chỉ hợp lệ trong callback.
 struct Frame {
@@ -67,10 +90,11 @@ struct Frame {
 
 // Đóng khung; out cần kMaxFrame byte. Trả độ dài khung, 0 nếu msgid lạ hoặc len sai.
 std::size_t encode(std::uint8_t* out, std::uint8_t seq, std::uint8_t sysid, std::uint8_t compid, std::uint8_t msgid,
-                   const std::uint8_t* payload, std::size_t len);
+                   const std::uint8_t* payload, std::size_t len, const MessageSet* extra = nullptr);
 
 // Khung hoàn chỉnh, hợp lệ (msgid biết, độ dài đúng, CRC đúng) nằm ở đầu data?
-bool is_valid_frame(const std::uint8_t* data, std::size_t len, std::size_t* frame_len = nullptr);
+bool is_valid_frame(const std::uint8_t* data, std::size_t len, std::size_t* frame_len = nullptr,
+                    const MessageSet* extra = nullptr);
 
 // Tách khung từ luồng byte: chịu được rác, khung bị chia nhỏ, CRC sai (tự tái đồng bộ).
 class Parser {
@@ -79,6 +103,7 @@ public:
 
     void feed(const std::uint8_t* data, std::size_t len, Callback cb, void* ctx);
     void reset() { n_ = 0; }
+    void set_messages(const MessageSet* extra) { extra_ = extra; }   // message thêm của sản phẩm
 
     std::uint32_t frames_ok() const { return frames_ok_; }
     std::uint32_t rejected() const { return rejected_; }   // khung sai CRC / msgid lạ / độ dài sai
@@ -87,6 +112,7 @@ private:
     void consume(std::size_t k);
     std::uint8_t buf_[2 * kMaxFrame]{};
     std::size_t n_          = 0;
+    const MessageSet* extra_ = nullptr;
     std::uint32_t frames_ok_ = 0;
     std::uint32_t rejected_  = 0;
 };

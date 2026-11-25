@@ -31,7 +31,7 @@ Mục tiêu:
 │  link/   IByteStream · IProtocol · LinkManager (chọn/đổi giao thức)    │
 │  net/    TcpServerStream · TcpClientStream · UdpStream                 │
 │  cli/ CliProtocol · modbus/ ModbusRtu+Map · mavlink/ MavlinkV1+Map     │
-│  mavlink2/ Mavlink2Protocol (v2, msgid 24 bit) + IDialect của sản phẩm │
+│  mavlink/  + dialect sản phẩm (MessageSet, IDialect, kiểu mavgen)      │
 ├────────────────────────────────────────────────────────────────────────┤
 │ SERVICES (services/)  dịch vụ hệ thống: có trạng thái, có chính sách   │
 │  ParamStore · CommandService · Logger · Sensor/OutputHub · LedService  │
@@ -82,7 +82,7 @@ utils ◄── core ◄─┤ osal ◄──┬── device                 �
                  │ hal  ◄──┴── target                 │
                  └────────────────┬───────────────────┘
                                   ▼
-            messaging ◄── services ◄── communication(link ◄ net, cli, modbus, mavlink, mavlink2) ◄── app_runtime ◄── business ◄── product
+            messaging ◄── services ◄── communication(link ◄ net, cli, modbus, mavlink) ◄── app_runtime ◄── business ◄── product
                                                                                                              │
                                                       main.cpp (thư mục gốc) ◄── nối product + target ───────┘
 ```
@@ -174,15 +174,14 @@ EmbededFramework/
 │   ├── cli/                    # cli_protocol                             (ep_proto_cli)
 │   ├── modbus/                 # modbus_map (bảng ánh xạ), modbus_rtu     (ep_proto_modbus)
 │   ├── mavlink/                # mavlink_v1 (codec), mavlink_map, mavlink_protocol (ep_proto_mavlink)
-│   └── mavlink2/               # codec v2, common, mavlink_protocol + IDialect     (ep_proto_mavlink2)
-│       └── dialects/bringup/   # bản tin dialect bringup.xml 62000..62005 (header-only, ep_mavlink2_bringup)
+│       └── dialects/bringup/   # mã C mavgen sinh từ tools/mavlink/bringup.xml (MAVLink v1, ep_mavlink_bringup)
 ├── app/
 │   ├── runtime/include/app/    # module, module_manager, module_worker, state_machine, system, product
 │   └── business/               # module nghiệp vụ tái sử dụng + app_events.hpp, app_params.hpp
 ├── products/
 │   ├── thermo_pro/             # 3 module, latch, StatsReporter; CLI/Modbus/MAVLink qua UART, TCP, UDP
 │   ├── thermo_lite/            # 2 module, chỉ CLI, cấu hình nhỏ cho MCU ít RAM
-│   └── hw_bringup/             # bring-up phần cứng trên CPU Linux: 12 serial, GNSS, 20 DI/DO, 2 IMU, MAVLink v2
+│   └── hw_bringup/             # bring-up phần cứng trên CPU Linux: 12 serial, GNSS, 20 DI/DO, 2 IMU, MAVLink v1
 ├── tools/                      # modbus_udp_client.py, mavlink_client.py (trạm mặt đất tối giản),
 │   │                           # check_mavlink_pymavlink.py (đối chiếu bằng pymavlink)
 │   ├── mavlink/                # bringup.xml (dialect), bringup_gcs.py, mavlink_dialect.py (hw_bringup)
@@ -879,8 +878,8 @@ còn driver thiết bị giống nhau trên mọi board và có thể dùng lạ
 5. Test bằng `mock::ScriptedStream` + khung mẫu (golden frame), như `tests/test_modbus.cpp`, `tests/test_link_manager.cpp`.
 
 Ví dụ đầy đủ để tham khảo: `communication/mavlink/` (codec + protocol + bảng ánh xạ ở `products/thermo_pro/mavlink_map.cpp`)
-và `tests/test_mavlink.cpp`; với bản tin riêng của sản phẩm: `communication/mavlink2/` + `products/hw_bringup/mavlink_dialect.cpp`
-(`mavlink2::IDialect`) + `tests/test_mavlink2.cpp` (khung mẫu sinh bằng pymavlink).
+và `tests/test_mavlink.cpp`; với bản tin riêng của sản phẩm (dialect, kiểu do mavgen sinh): `Map::messages` + `Map::dialect`
+(`mavlink/dialect.hpp`, `mavlink/mavgen.hpp`), ví dụ `products/hw_bringup/mavlink_dialect.cpp` + `tests/test_bringup_mavlink.cpp`.
 
 ---
 
@@ -977,15 +976,15 @@ warning) và chạy toàn bộ unit test cùng firmware mô phỏng trên một 
 nằm trong repo), nên logic port đã được kiểm tra; các khác biệt của kernel thật (lập lịch theo priority, ngắt,
 port CPU) vẫn cần kiểm thử trên board.
 
-### CPU Linux – sản phẩm bring-up phần cứng (MAVLink v2)
+### CPU Linux – sản phẩm bring-up phần cứng (MAVLink v1 + dialect mavgen)
 
 ```bash
 cmake -B build-cpu -DEP_TARGET=linux_cpu -DEP_PRODUCT=hw_bringup
 ```
 
-Mô phỏng: `-DEP_PRODUCT=hw_bringup` với target mặc định `linux_sim`. Sản phẩm dùng `communication/mavlink2/`
-(MAVLink v2 + dialect `tools/mavlink/bringup.xml`, msgid 24 bit, `SERIAL_CONTROL` cho GNSS) thay vì
-`communication/mavlink/` (v1), trên cổng serial và – khi target có mạng – UDP 14560.
+Mô phỏng: `-DEP_PRODUCT=hw_bringup` với target mặc định `linux_sim`. Sản phẩm dùng `communication/mavlink/` (MAVLink v1)
+với dialect `tools/mavlink/bringup.xml` (bản tin 180–185, `SERIAL_CONTROL` cho GNSS) qua mã C do mavgen sinh
+(`communication/mavlink/dialects/bringup/generated`), trên cổng serial và – khi target có mạng – UDP 14560.
 Chi tiết: [`products/hw_bringup/README.md`](products/hw_bringup/README.md); yêu cầu:
 [`products/hw_bringup/REQUIREMENTS.md`](products/hw_bringup/REQUIREMENTS.md).
 

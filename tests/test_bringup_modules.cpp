@@ -1,12 +1,10 @@
 // Module bring-up: phát hiện máy thu GNSS trong 5 s, chuyển cổng sang loopback, chuyển tiếp dữ liệu/lệnh,
-// đặt output, báo IMU; dialect MAVLink ánh xạ Event <-> bản tin.
+// đặt output, báo IMU. Dialect MAVLink: test_bringup_mavlink.cpp.
 #include <cmath>
 
 #include "bringup_events.hpp"
-#include "mavlink2/bringup/messages.hpp"
 #include "imu_bringup/imu_bringup.hpp"
 #include "io_bringup/io_bringup.hpp"
-#include "mavlink_dialect.hpp"
 #include "mocks.hpp"
 #include "services/digital_outputs.hpp"
 #include "osal/time.hpp"
@@ -111,15 +109,7 @@ struct Ctx {
 struct CaptureOut final : svc::CommandReply {
     std::string text;
     void write(const char* t, std::size_t n) override { text.append(t, n); }
-};
 
-struct TxCapture final : mavlink2::Sender {
-    struct Sent { std::uint32_t id; std::vector<std::uint8_t> payload; };
-    std::vector<Sent> sent;
-    bool send_raw(std::uint32_t id, std::uint8_t, const std::uint8_t* p, std::size_t len) override {
-        sent.push_back({id, std::vector<std::uint8_t>(p, p + len)});
-        return true;
-    }
 };
 }  // namespace
 
@@ -407,96 +397,4 @@ TEST(imu_bringup_reports_samples_and_failures) {
     a.st.last_frame_ms = 1;   // khung cuối từ rất lâu -> mất dữ liệu
     m.on_tick(now + 100);
     CHECK(c.has_text("IMU0 (ln200): no valid frame"));
-}
-
-TEST(bringup_dialect_maps_events_and_messages) {
-    PoolScope pool;
-    product::BringupDialect d;
-    TxCapture tx;
-    msg::EventBus bus;
-    svc::ParamStore params;
-    params.init(nullptr, &bus);
-    svc::CommandService commands;
-    comm::Services services{bus, params, commands};
-    mock::Recorder rec;
-    bus.subscribe(msg::evt::kAny, &rec);
-
-    bu::ImuSample s{};
-    s.imu = 1; s.type = 2; s.frames = 77; s.gyro[0] = 1.5f; s.accel[2] = -9.8f; s.rate_hz = 100; s.raw_len = 3; s.raw[2] = 0x5A;
-    d.on_event(bu::make_record(bu::kImuSample, s), tx);
-    const std::string gnss = "$GPG" + std::string(96, 'x');   // 100 byte -> 2 SERIAL_CONTROL (70 + 30)
-    d.on_event(msg::Event::make(bu::kGnssRxData, bu::GnssDataHeader{100}, msg::Buffer::copy_of(gnss.data(), gnss.size())), tx);
-    bu::PortResult pr[16]{};   // 16 cổng -> bản tin chỉ chở 12 cổng đầu
-    pr[11].pass = 9; pr[0].role = 1;
-    d.on_event(msg::Event::make(bu::kLoopbackStatus, bu::LoopbackHeader{0xFFFC, 0xFFFF, 16}, msg::Buffer::copy_of(pr, sizeof(pr))), tx);
-    d.on_event(msg::Event::make(bu::kStatusText, bu::StatusHeader{bu::Severity::Error}, msg::Buffer::copy_of("boom", 4)), tx);
-    device::GnssFix gf{};
-    gf.time_ms = 45319000; gf.year = 1994; gf.month = 3; gf.day = 23; gf.lat_e7 = 481173000; gf.lon_e7 = -115166667;
-    gf.alt_mm = 545400; gf.quality = 1; gf.satellites = 8; gf.hdop_x100 = 90;
-    gf.flags = device::GnssFix::kTimeValid | device::GnssFix::kDateValid | device::GnssFix::kPositionValid |
-               device::GnssFix::kAltitudeValid;
-    d.on_event(bu::make_record(bu::kGnssFix, gf), tx);
-    CHECK_EQ(tx.sent.size(), 7u);
-    if (tx.sent.size() == 7) {
-        const auto& g = tx.sent[5].payload;   // GNSS_FIX
-        CHECK_EQ(tx.sent[5].id, 62005u);
-        const std::uint64_t t = mavlink2::wire::get_u32(g.data(), 0) | (std::uint64_t{mavlink2::wire::get_u32(g.data(), 4)} << 32);
-        CHECK_EQ(t, 764426119000000ull);
-        CHECK(mavlink2::wire::get_u32(g.data(), 8) == 45319000u && static_cast<std::int32_t>(mavlink2::wire::get_u32(g.data(), 16)) == -115166667);
-        CHECK(mavlink2::wire::get_u16(g.data(), 24) == 1994 && g[32] == 3 && g[33] == 23 && g[35] == 8 && g[36] == 15);
-        const auto& r = tx.sent[6].payload;   // GPS_RAW_INT
-        CHECK(tx.sent[6].id == mavlink2::GpsRawInt::kId && r[28] == mavlink2::GPS_FIX_TYPE_3D_FIX && r[29] == 8);
-        CHECK(static_cast<std::int32_t>(mavlink2::wire::get_u32(r.data(), 8)) == 481173000 && mavlink2::wire::get_u16(r.data(), 20) == 90);
-    }
-
-    if (tx.sent.size() >= 5) {
-        const auto& p = tx.sent[0].payload;
-        CHECK_EQ(tx.sent[0].id, mavlink2::bringup::ImuData::kId);
-        CHECK_EQ(mavlink2::wire::get_u32(p.data(), 4), 77u);
-        CHECK(mavlink2::wire::get_f32(p.data(), 12) == 1.5f && mavlink2::wire::get_f32(p.data(), 32) == -9.8f);
-        CHECK(p[44] == 1 && p[45] == 2 && p[47] == 3 && p[50] == 0x5A);
-        const auto& q = tx.sent[1].payload;   // SERIAL_CONTROL REPLY, device GPS1
-        CHECK(tx.sent[1].id == mavlink2::SerialControl::kId && q[6] == 1 && q[7] == 1 && q[8] == 70 && q[9] == '$');
-        CHECK(tx.sent[2].id == mavlink2::SerialControl::kId && tx.sent[2].payload[8] == 30);
-        const auto& r = tx.sent[3].payload;
-        CHECK(mavlink2::wire::get_u32(r.data(), 44) == 9u && mavlink2::wire::get_u16(r.data(), 96) == 0x0FFC && r[100] == 12 && r[101] == 1);
-        CHECK(tx.sent[4].id == mavlink2::StatusText::kId && tx.sent[4].payload[0] == 3 && std::memcmp(&tx.sent[4].payload[1], "boom", 5) == 0);
-    }
-
-    // OUTPUT_SET -> kOutputSetRequest
-    mavlink2::Message m;
-    m.msgid = mavlink2::bringup::OutputSet::kId;
-    mavlink2::bringup::OutputSet os;
-    os.mask = 0xC00; os.value = 0x400;
-    os.pack(m.payload);
-    d.on_message(m, services, tx);
-    bu::OutputSetRequest o{};
-    CHECK(!rec.events.empty() && rec.events.back().get(o) && o.mask == 0xC00 && o.value == 0x400);
-
-    // SERIAL_CONTROL (GPS1, không phải REPLY) -> kGnssTxRequest; REPLY bị bỏ qua
-    mavlink2::SerialControl sc;
-    sc.device = mavlink2::SERIAL_CONTROL_DEV_GPS1; sc.flags = mavlink2::SERIAL_CONTROL_FLAG_RESPOND;
-    sc.count = 2; sc.data[0] = 'O'; sc.data[1] = 'K'; sc.baudrate = 9600;
-    m = mavlink2::Message{};
-    m.msgid = mavlink2::SerialControl::kId;
-    sc.pack(m.payload);
-    d.on_message(m, services, tx);
-    bu::GnssTxHeader req{};
-    CHECK(rec.events.back().id == bu::kGnssTxRequest && rec.events.back().get(req) && req.baudrate == 9600 &&
-          rec.events.back().buffer.size() == 2 && rec.events.back().buffer.data()[0] == 'O');
-    const std::size_t n = rec.events.size();
-    sc.flags = mavlink2::SERIAL_CONTROL_FLAG_REPLY;
-    sc.pack(m.payload);
-    d.on_message(m, services, tx);
-    CHECK_EQ(rec.events.size(), n);
-
-    // MAV_CMD_DO_SET_RELAY
-    mavlink2::CommandLong c;
-    c.command = mavlink2::MAV_CMD_DO_SET_RELAY; c.param[0] = 5; c.param[1] = 1;
-    CHECK_EQ(d.on_command(c, services, tx), mavlink2::MAV_RESULT_ACCEPTED);
-    CHECK(rec.events.back().get(o) && o.mask == 0x20 && o.value == 0x20);
-    c.param[0] = 40;
-    CHECK_EQ(d.on_command(c, services, tx), mavlink2::MAV_RESULT_DENIED);
-    std::uint8_t extra = 0;
-    CHECK(d.crc_extra(62003, extra) && extra == 2 && !d.crc_extra(62004, extra));
 }

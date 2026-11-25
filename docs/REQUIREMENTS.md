@@ -7,7 +7,7 @@
 |---|---|
 | Phiên bản tài liệu | 1.11 |
 | Ứng với code | `main` @ `bb0cdf0` (sau PR #17) – `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện cấu hình cảm biến (PR #15) + runtime (PR #16) + SMP: CPU affinity, pool buffer lock-free, mutex PriorityInherit; bổ sung của nhánh `claude/vibrant-dirac-qrpici` (sản phẩm `hw_bringup`, xem §23) |
-| Số test tự động | 147 test case (`tests/`) – 145 chạy trên host Linux (121 của `main` + 24 của nhánh `hw_bringup`); target QNX chạy 146; port RTOS trên kernel giả lập chạy 115 (chỉ test của `main`; thêm 2 test riêng QNX, không có test riêng Linux) |
+| Số test tự động | 144 test case (`tests/`) – 142 chạy trên host Linux (121 của `main` + 21 của nhánh `hw_bringup`); target QNX chạy 143; port RTOS trên kernel giả lập chạy 115 (chỉ test của `main`; thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -132,6 +132,7 @@ Mã do nhánh `claude/vibrant-dirac-qrpici` (sản phẩm `hw_bringup`) thêm d�
 | SRC-105 | DO của `hw_bringup` dùng cơ chế output của framework (`Output` loại Actuator): an toàn lúc khởi động/tắt, arm/disarm từ giao diện, deadman tùy chọn |
 | SRC-106 | GNSS dùng được như một cảm biến của `SensorScheduler` (chỉ đọc): parser gom fix theo dạng `StreamSensorTask` |
 | SRC-107 | Bỏ `GnssReceiver`: GNSS chỉ một đường qua cơ chế cảm biến của framework; cổng do `SerialPortBank` quản lý đọc qua adapter `IUart`; lệnh tới máy thu do worker của nghiệp vụ ghi |
+| SRC-108 | `hw_bringup` dùng **MAVLink v1**; hỗ trợ kiểu bản tin do công cụ **mavgen** sinh (dialect của sản phẩm trên giao thức v1 của framework) |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -147,8 +148,9 @@ Mã do nhánh `claude/vibrant-dirac-qrpici` (sản phẩm `hw_bringup`) thêm d�
 | DD-10 | Cấu hình chờ nhịp do **luồng lấy mẫu** ghi (đầu `sample()`, trước lần đọc) – không thêm thread/hàng đợi; một ô yêu cầu cố định cho mỗi bộ cấu hình (gộp, mới nhất thắng); "nhịp" của task chặn = một lần `sample()`, không phải một lát |
 | DD-11 | Chờ khóa có hạn = **block thật trên mutex** (OS nâng priority bên giữ khóa), không "thử + ngủ"; ms → tick làm tròn lên ở mọi port; mọi thời hạn đo bằng đồng hồ, không đếm số lần thử |
 | DD-12 | Giả lập và stub do dự án viết nằm trong repo (`tools/sim`); mã vendor (embeddedsw, BSP Nios II + uC/OS-II, driver I2C) **không** đưa vào repo mà tải ở commit cố định lúc build (`tools/ci/fetch_deps.sh`); một script (`tools/ci/verify.sh`) dùng chung cho máy phát triển và CI |
-| DD-101 | Dialect MAVLink tách đôi: định nghĩa bản tin trên dây ở `communication/mavlink2/dialects/<d>/` (không phụ thuộc nghiệp vụ); ánh xạ Event ↔ bản tin ở sản phẩm (`IDialect`) vì cần event của business |
-| DD-102 | MAVLink v1 (`communication/mavlink`, bảng ánh xạ telemetry) và v2 + dialect (`communication/mavlink2`) tồn tại song song; sản phẩm chọn lúc build. Gộp là PLN-006 |
+| DD-101 | Dialect MAVLink tách đôi: mã bản tin trên dây do **mavgen sinh** từ XML ở `communication/mavlink/dialects/<d>/generated` (không phụ thuộc nghiệp vụ); ánh xạ Event ↔ bản tin ở sản phẩm (`mavlink::IDialect`) vì cần event của business |
+| DD-102 | ~~MAVLink v1 và v2 + dialect tồn tại song song~~ – **bỏ** (SRC-108): chỉ còn giao thức v1 `communication/mavlink`, bản tin riêng qua dialect |
+| DD-103 | Mã mavgen **commit trong repo** (sinh lại bằng `tools/mavlink/generate_c.sh`), không sinh lúc build: build không cần Python/pymavlink; ctest đối chiếu mã sinh với XML. Gửi bằng struct `mavlink_<x>_t` (memcpy `LEN` byte đầu, CPU little-endian – đúng như mã sinh làm), không dùng `pack()` vì nó tăng seq trong trạng thái toàn cục của thư viện (không thread-safe) |
 
 ---
 
@@ -374,8 +376,10 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | COMM-005 | MAVLink v1: HEARTBEAT, PARAM_REQUEST_READ/LIST, PARAM_VALUE, PARAM_SET, COMMAND_LONG/ACK, NAMED_VALUE_FLOAT, STATUSTEXT; CRC_EXTRA; parser đồng bộ lại; giám sát liên kết GCS | SRC-09 | `communication/mavlink/`, `products/thermo_pro/mavlink_map.cpp` | `test_mavlink.cpp` (6 test), client độc lập (VER-007) | `VER` |
 | COMM-006 | Luồng mạng: `TcpServerStream` (phiên), `TcpClientStream` (tự kết nối lại), `UdpStream` (trả lời người gửi) | SRC-09 | `communication/net/` | `net_tcp_server_stream_sessions`, `net_tcp_client_stream_reconnects`, `net_udp_stream_remote_and_reply_to_sender` | `VER` |
 | COMM-007 | Ánh xạ miền ↔ đường truyền ở sản phẩm; `communication` không biết module nghiệp vụ | SRC-03, DD-02 | `products/*/..._map.cpp` | Review | `RULE` |
-| COMM-101 | MAVLink v2 (`ep_proto_mavlink2`): khung v2 (msgid 24 bit, cắt byte 0 cuối), nhận cả v1, bỏ qua chữ ký; parser bộ đệm quét lại từng byte (STX giả không làm mất khung); HEARTBEAT, PARAM_* ↔ ParamStore, COMMAND_LONG/ACK, `MAV_CMD_PREFLIGHT_STORAGE`, giám sát GCS; bản tin riêng qua `IDialect` | SRC-03, SRC-101, DD-102 | `communication/mavlink2/` | `test_mavlink2.cpp` (4 test, khung mẫu từ pymavlink), VER-101 | `VER` |
-| COMM-102 | Dialect `bringup` (62000–62005: BRINGUP_STATUS, SERIAL_LOOPBACK_STATUS, IO_STATUS, OUTPUT_SET, IMU_DATA, GNSS_FIX) + GPS_RAW_INT, SERIAL_CONTROL, COMMAND_LONG `MAV_CMD_COMPONENT_ARM_DISARM` (arm/disarm DO; `IO_STATUS.output_state` là trường mở rộng v2): định nghĩa trên dây ở `communication/`, nguồn XML ở `tools/mavlink/bringup.xml`; CRC_EXTRA/độ dài C++ đối chiếu XML trong ctest | SRC-101, SRC-102, DD-101 | `communication/mavlink2/dialects/bringup/`, `products/hw_bringup/mavlink_dialect.cpp` | `bringup_dialect_maps_events_and_messages`, ctest `mavlink_dialect_check`, VER-101 | `VER` |
+| COMM-101 | ~~MAVLink v2 (`ep_proto_mavlink2`)~~ – **đã bỏ** (SRC-108): thay bằng COMM-103 trên giao thức v1 | SRC-03, SRC-101, SRC-108 | – | – | `DROP` |
+| COMM-102 | ~~Dialect `bringup` cho MAVLink v2 (62000–62005, struct viết tay)~~ – **đã bỏ** (SRC-108): thay bằng COMM-104 | SRC-101, SRC-102, SRC-108 | – | – | `DROP` |
+| COMM-103 | MAVLink v1 mở rộng được bằng dialect của sản phẩm: `Map::messages` (`MessageSet`: danh sách `MessageInfo` hoặc bảng 256 phần tử `MAVLINK_MESSAGE_LENGTHS`/`CRCS` của mavgen) cho parser/encode/probe; `Map::dialect` (`IDialect::on_event` / `on_message`, gửi qua `Sender` thread-safe); adapter header-only `mavlink/mavgen.hpp` (`to_message()` → `mavlink_msg_<x>_decode()`, `EP_MAVGEN_SEND`, `send_message()`); sản phẩm không có dialect giữ nguyên | SRC-108, COMM-005, DD-101 | `communication/mavlink/include/mavlink/{dialect,mavgen}.hpp` | `bringup_mavlink_v1_*`, `test_mavlink.cpp` | `VER` |
+| COMM-104 | Dialect `bringup` v1: bản tin 180–185 (BRINGUP_STATUS, SERIAL_LOOPBACK_STATUS, IO_STATUS (+`output_state`), OUTPUT_SET, IMU_DATA, GNSS_FIX) + GPS_RAW_INT, SERIAL_CONTROL, STATUSTEXT, NAMED_VALUE_FLOAT từ `common_subset.xml` (enum MAV_CMD/MAV_RESULT/SERIAL_CONTROL…); mã C mavgen ở `communication/mavlink/dialects/bringup/generated` (`ep_mavlink_bringup`, include SYSTEM) | SRC-108, DD-101, DD-103 | `tools/mavlink/bringup.xml`, `communication/mavlink/dialects/bringup/`, `products/hw_bringup/mavlink_dialect.cpp` | `bringup_mavlink_v1_telemetry_decodes_with_mavgen_library`, `bringup_mavlink_v1_accepts_mavgen_packed_messages`, ctest `mavlink_dialect_check` | `VER` |
 
 ## 16. Utils – UTIL
 
@@ -407,7 +411,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | PROD-002 | `thermo_lite`: 2 module + nhóm cảm biến `snsr` (2000 ms), chỉ CLI console, pool Buffer 128×4, stack pool 10 KB, tối đa 6 thread, log mức 2 | SRC-01 | `products/thermo_lite/` | Toàn bộ test với cấu hình lite | `VER` |
 | PROD-003 | Module nghiệp vụ tái sử dụng: `TemperatureMonitor` (KHÔNG đọc phần cứng: nhận mẫu từ `Topic` + `kTemperatureRaw`; chu kỳ `temp.period_ms` áp lên task cảm biến; offset, cửa sổ lọc, lô mẫu qua Buffer với timestamp lúc đọc; chuyển tiếp fault/recovered của đúng task), `AlarmController` (Normal/Warning/Alarm/Fault, trễ, chốt, xác nhận, LED). Nối cảm biến: `app::temperature_source()` | SRC-01, SRC-23 | `app/business/` | `alarm_thresholds_hysteresis_and_latch`, `alarm_runtime_reconfiguration_and_fault`, `test_temperature_monitor.cpp` (4 test, + 4 mutation) | `VER` |
 | PROD-004 | Tham số: `0x10xx` nhiệt độ, `0x11xx` cảnh báo, `0x0200 + i` `comm.<kênh>`, `0x8000+` riêng sản phẩm | SRC-01 | `app/business/app_params.hpp`, `link_manager.hpp` | Review | `RULE` |
-| PROD-101 | `hw_bringup`: bring-up phần cứng qua MAVLink v2 (serial + UDP 14560) – yêu cầu chi tiết, có mã riêng (SER/GNS/DIO/IMU/MAV…) ở `products/hw_bringup/REQUIREMENTS.md` | SRC-101, SRC-102 | `products/hw_bringup/` | Test module + dialect; firmware mô phỏng + công cụ `tools/mavlink/bringup_gcs.py`, pymavlink | `VER` |
+| PROD-101 | `hw_bringup`: bring-up phần cứng qua MAVLink v1 + dialect mavgen (serial + UDP 14560) – yêu cầu chi tiết, có mã riêng (SER/GNS/DIO/IMU/MAV…) ở `products/hw_bringup/REQUIREMENTS.md` | SRC-101, SRC-102, SRC-108 | `products/hw_bringup/` | Test module + dialect; firmware mô phỏng + công cụ `tools/mavlink/bringup_gcs.py`, pymavlink | `VER` |
 | PROD-102 | Module bring-up tái sử dụng (chỉ chính sách): `SerialBringup` (loopback, vai trò cổng), `GnssBringup` (cửa sổ phát hiện → loopback, fix/thô/lệnh), `IoBringup` (DI; DO qua `svc::DigitalOutputs`: tự arm theo `io.do_arm`, arm/disarm theo yêu cầu, báo khi DO bị ép an toàn), `ImuBringup` (đọc `Topic` của nhóm `SensorScheduler`) | SRC-101, SRC-103 | `app/business/*_bringup/` | `serial_bringup_loopback_report_and_roles`, `gnss_bringup_*`, `io_bringup_outputs_and_inputs`, `imu_bringup_reports_samples_and_failures` | `VER` |
 | PROD-103 | Tham số bring-up `0x12xx` (`ser.*` 0x1201–0x1203, `gnss.*` 0x1211–0x1213, `io.*` 0x1221–0x1222, `imu.*` 0x1231–0x1232), tên ≤ 16 ký tự (PARAM_* MAVLink) | SRC-101 | `app/business/app_params.hpp` | Review | `RULE` |
 
@@ -429,7 +433,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | VER-012 | Kiểm chứng Nios II không có toolchain (`tools/sim/nios`, BSP tải bằng `fetch_deps.sh`; job `nios-opencores`, `nios-avalon`, `nios-run`): biên dịch bằng g++ host với header thật của BSP Nios II công khai (DECA: `system.h`, HAL, driver, uC/OS-II bản Nios; driver I2C Avalon từ `hal_altera`, OpenCores từ BSP công khai), builtin nios2 thay bằng stub; chạy firmware với kernel uC/OS-II giả lập + HAL giả (thanh ghi trong bộ nhớ, flash lưu file, TMP102 trên I2C OpenCores, JTAG UART = pty) | TGT-007, HAL-015 | `SIM` |
 | VER-013 | Test đảo priority thật (`tests/rt_inversion.hpp`): 3 thread `SCHED_FIFO` trên CPU 0 (giữ khóa 10 / quay CPU 20 / chờ 30); cần quyền `SCHED_FIFO`, không có thì in "skipped". Chạy được trên host và qemu-aarch64 | OSAL-009, SNS-023, ACT-015 | `VER` |
 | VER-014 | CI GitHub Actions: 5 job ma trận (host + sanitizer; sản phẩm + tick thô; port RTOS giả lập; QNX + A53; đảo priority bằng `sudo`) + 1 job BSP vendor (tải mã ở commit cố định, cache) | VER-004 | `VER` |
-| VER-101 | MAVLink v2: khung mẫu sinh bằng pymavlink trong test; firmware mô phỏng đọc bằng pymavlink + dialect sinh bởi mavgen (0 lỗi CRC); `tools/mavlink/mavlink_dialect.py --check` trong ctest | COMM-101, COMM-102 | `VER` |
+| VER-101 | MAVLink v1 + dialect: test giải khung firmware bằng thư viện C của mavgen (`mavlink_parse_char`) và đưa khung do `mavlink_msg_<x>_pack()` đóng gói vào firmware; firmware mô phỏng đọc bằng pymavlink (dialect sinh bởi mavgen, wire 1.0: 0 lỗi); `tools/mavlink/mavlink_dialect.py --check` (XML ↔ mã sinh ↔ bảng của giao thức) trong ctest | COMM-103, COMM-104 | `VER` |
 | VER-102 | Port `linux_cpu` trên pty (ngoài repo): 12 pty, 10 có "giắc" loopback, 1 máy thu GNSS giả, 1 cầu nối GCS ↔ UDP | HAL-102, TGT-101 | `SIM` |
 
 ## 20. Lỗi & nợ kỹ thuật đã biết – DEF
@@ -453,8 +457,9 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-103 | `SimUdpUart`: địa chỉ peer ghi ở thread đọc, đọc ở thread ghi không khóa (race, TSan) | TGT-001 | Khóa `peer_mtx_` | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 | DEF-104 | GPIO chardev chỉ viết cho uAPI v2 → không build được với header kernel < 5.10 (`gpio_v2_line_values was not declared`) | HAL-002, HAL-102 | Lớp tương thích v1/v2 | **Đã sửa**: HAL-103 (`CMP`) |
 | DEF-105 | Định dạng IMU `ln200` / `hg1700` dựng theo tài liệu công khai, **chưa đối chiếu ICD** (thứ tự byte, offset, LSB, checksum) | DEV-102, PROD-101 | Đối chiếu ICD; khung thô luôn gửi kèm (`IMU_DATA.raw`) | `DEF` |
-| DEF-106 | Hai codec MAVLink (v1 và v2) trùng phần khung/CRC/param | COMM-005, COMM-101 | Gộp thành một giao thức v2 có chế độ v1 (PLN-006) | `DEF` |
+| DEF-106 | ~~Hai codec MAVLink (v1 và v2) trùng phần khung/CRC/param~~ – hết: bỏ v2 (SRC-108) | COMM-005, COMM-101 | – | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 | DEF-107 | Test `mavlink_gcs_link_supervision_and_probe` trộn mốc thời gian cố định (`poll(100 + …)`) với dấu thời gian thật (`osal::now_ms()` lúc nhận HEARTBEAT) → hỏng khi các test trước chạy lâu hơn ~3 s | VER-001 | Dùng `osal::now_ms()` làm mốc | **Đã sửa** trên nhánh hw_bringup (`VER`) |
+| DEF-108 | Mã v2 cũ của nhánh đặt `SERIAL_CONTROL_DEV_GPS1 = 1` (đúng là 2; 1 = TELEM2) → GUI dùng enum chuẩn không gửi được lệnh GNSS | COMM-102 | Lấy enum từ mã mavgen (COMM-104) | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 
 ## 21. Backlog – PLN
 
@@ -465,7 +470,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | PLN-003 | Kích hoạt theo mẫu mới: `Topic` có thông báo (semaphore) để vòng điều khiển chạy ngay khi có mẫu IMU | MSG-005, drone | `PLN` |
 | PLN-004 | Output: gom nhiều output dùng chung một thread (khi ≥ 3 output có thread cùng nhịp, RAM eo hẹp) | DD-07 | `PLN` |
 | PLN-005 | Output: phân xử nhiều nguồn lệnh theo priority (failsafe > tay > tự động), giới hạn/ramp | ACT | `PLN` |
-| PLN-006 | MAVLink v2; tách `communication/mavlink/messages/`; sinh code từ XML dialect; mission protocol – v2 + dialect đã có ở `communication/mavlink2` (COMM-101/102); còn: gộp v1/v2 (DEF-106), sinh code từ XML, mission | COMM-005, COMM-101, DD-02 | `PLN` |
+| PLN-006 | MAVLink v2; tách `communication/mavlink/messages/`; sinh code từ XML dialect; mission protocol – sinh code từ XML cho bản tin riêng **đã có** ở v1 (mavgen, COMM-103/104); còn: v2, mission | COMM-005, COMM-103, DD-02 | `PLN` |
 | PLN-007 | Service bất đồng bộ kiểu yêu cầu/phản hồi (cặp event có `request_id`) | MSG-003 | `PLN` |
 | PLN-008 | Mô hình executor: sản phẩm gán module vào nhiều thread ứng dụng | APP-002, SMP | `PLN` |
 | PLN-009 | Giải quyết DEF-001 … DEF-008, DEF-011, DEF-012 | DEF | `PLN` |
@@ -504,7 +509,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | `test_flash_region_storage.cpp` | `flash_region_validates_alignment_and_device`, `flash_region_nor_semantics_and_cross_block_write`, `flash_region_spanning_regions_erases_right_blocks`, `flash_region_backs_param_store_across_restart` | HAL-013, SVC-001 |
 | `test_fd_uart.cpp` | `fd_uart_nonblocking_io_and_timeouts_over_pty` | HAL-014 |
 | `test_utils.cpp` (nhánh hw_bringup) | `utils_crc_known_vectors` (thêm X-25) | UTIL-101 |
-| `test_mavlink2.cpp` | `mavlink_encode_matches_pymavlink`, `mavlink_parser_resync_and_errors`, `mavlink_protocol_params_commands_and_events`, `mavlink_auto_detect_on_link` | COMM-101 |
+| `test_bringup_mavlink.cpp` | `bringup_mavlink_v1_telemetry_decodes_with_mavgen_library`, `bringup_mavlink_v1_accepts_mavgen_packed_messages` | COMM-103, COMM-104, PROD-101 |
 | `test_nmea.cpp` | `nmea_gga_rmc_reference_sentences`, `nmea_hemispheres_talkers_and_invalid_fix`, `nmea_robustness` | DEV-104 |
 | | `nmea_fix_parser_one_fix_per_epoch`, `nmea_fix_parser_as_stream_sensor_task` | DEV-105, SNS-004 |
 | `test_bringup_services.cpp` | `serial_bank_loopback_stream_and_pairs`, `serial_bank_cross_pair_pass` | SVC-101 |
@@ -513,7 +518,6 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | | `digital_outputs_is_a_safe_actuator` | SVC-103, ACT-003 |
 | `test_bringup_modules.cpp` | `serial_stream_port_reads_taps_and_yields_to_loopback`, `gnss_sensor_task_over_serial_stream_port` | SVC-104, DEV-105 |
 | | `serial_bringup_loopback_report_and_roles`, `gnss_bringup_absent_switches_port_to_loopback`, `gnss_bringup_connected_publishes_fix_raw_and_commands`, `io_bringup_outputs_and_inputs`, `imu_bringup_reports_samples_and_failures` | PROD-102 |
-| | `bringup_dialect_maps_events_and_messages` | COMM-102, PROD-101 |
 | ctest `mavlink_dialect_check` | đối chiếu CRC_EXTRA/độ dài C++ ↔ XML (16 bản tin) | COMM-102 |
 | `test_sensor_scheduler.cpp` | `topic_latest_value_and_stamp`, `topic_concurrent_readers_never_see_torn_values` | MSG-005, MSG-006 |
 | | `sensor_scheduler_runs_each_task_at_its_period`, `sensor_scheduler_does_not_drift_and_resets_after_overrun` | SNS-002 |
@@ -551,4 +555,4 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#15](https://github.com/tractoan/EmbededFramework/pull/15) | Hoàn thiện cấu hình cảm biến: event kết quả + thời gian Apply, tắt chia lát, hủy an toàn, nhường khóa yield-trước | SRC-24, SNS-025…027, DEF-011 |
 | [#16](https://github.com/tractoan/EmbededFramework/pull/16) | Runtime: tick không trôi + overrun, làn ưu tiên event, mutex PI cho GPIO MMIO, kiểm tra phân lớp ở mức include | SRC-25, ARCH-005/011, APP-003/008, DEF-001/002/006/007 |
 | [#17](https://github.com/tractoan/EmbededFramework/pull/17) | SMP & OSAL: CPU affinity mọi port, pool buffer lock-free, `MutexKind` + PIP uC/OS-II theo loại có thu hồi; kernel giả: FreeRTOS SMP, uC/OS-II PIP | SRC-26, OSAL-011/013/014, MSG-008, DEF-003/004/005 |
-| nhánh `claude/vibrant-dirac-qrpici` (chưa merge) | Sản phẩm `hw_bringup`: HAL mảng + HDLC, port/target `linux_cpu`, GPIO v1/v2, MAVLink v2 + dialect, `SerialPortBank`, GNSS là cảm biến của framework (`SerialStreamPort` + `StreamSensorTask<NmeaFixParser>`), IMU qua `SensorScheduler`, DO qua `svc::DigitalOutputs` (Output loại Actuator); sửa DEF-101…104, DEF-107 | HAL-101…104, DEV-101…105, SVC-101…104, COMM-101/102, UTIL-101, TGT-101, PROD-101…103, VER-101/102 |
+| nhánh `claude/vibrant-dirac-qrpici` (chưa merge) | Sản phẩm `hw_bringup`: HAL mảng + HDLC, port/target `linux_cpu`, GPIO v1/v2, MAVLink v1 + dialect kiểu mavgen, `SerialPortBank`, GNSS là cảm biến của framework (`SerialStreamPort` + `StreamSensorTask<NmeaFixParser>`), IMU qua `SensorScheduler`, DO qua `svc::DigitalOutputs` (Output loại Actuator); sửa DEF-101…104, DEF-106…108 | HAL-101…104, DEV-101…105, SVC-101…104, COMM-103/104, UTIL-101, TGT-101, PROD-101…103, VER-101/102 |

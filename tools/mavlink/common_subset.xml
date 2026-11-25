@@ -2,11 +2,57 @@
 <!--
   Tập con của common.xml (MAVLink chuẩn) mà firmware hw_bringup dùng, để công cụ Python chạy được
   không cần cài pymavlink. Định nghĩa trường giữ NGUYÊN thứ tự như common.xml (ảnh hưởng CRC_EXTRA).
-  Khi sinh mã cho phần mềm giao diện bằng mavgen, dùng bringup.xml (đã include common.xml đầy đủ).
+  bringup.xml include file này: mã sinh bởi mavgen chỉ chứa các bản tin firmware thực sự dùng (MAVLink v1 bỏ
+  các trường sau <extensions/>). Enum chỉ giữ các giá trị firmware dùng (enum không ảnh hưởng CRC_EXTRA).
 -->
 <mavlink>
+  <enums>
+    <enum name="MAV_CMD">
+      <entry value="181" name="MAV_CMD_DO_SET_RELAY"><description>Set a relay: param1 = instance, param2 = 0/1.</description></entry>
+      <entry value="245" name="MAV_CMD_PREFLIGHT_STORAGE"><description>param1: 0 read, 1 write, 2 reset parameters to defaults.</description></entry>
+      <entry value="400" name="MAV_CMD_COMPONENT_ARM_DISARM"><description>param1: 1 arm, 0 disarm.</description></entry>
+    </enum>
+    <enum name="MAV_RESULT">
+      <entry value="0" name="MAV_RESULT_ACCEPTED"/>
+      <entry value="1" name="MAV_RESULT_TEMPORARILY_REJECTED"/>
+      <entry value="2" name="MAV_RESULT_DENIED"/>
+      <entry value="3" name="MAV_RESULT_UNSUPPORTED"/>
+      <entry value="4" name="MAV_RESULT_FAILED"/>
+    </enum>
+    <enum name="MAV_SEVERITY">
+      <entry value="0" name="MAV_SEVERITY_EMERGENCY"/>
+      <entry value="1" name="MAV_SEVERITY_ALERT"/>
+      <entry value="2" name="MAV_SEVERITY_CRITICAL"/>
+      <entry value="3" name="MAV_SEVERITY_ERROR"/>
+      <entry value="4" name="MAV_SEVERITY_WARNING"/>
+      <entry value="5" name="MAV_SEVERITY_NOTICE"/>
+      <entry value="6" name="MAV_SEVERITY_INFO"/>
+      <entry value="7" name="MAV_SEVERITY_DEBUG"/>
+    </enum>
+    <enum name="SERIAL_CONTROL_DEV">
+      <entry value="2" name="SERIAL_CONTROL_DEV_GPS1"/>
+      <entry value="3" name="SERIAL_CONTROL_DEV_GPS2"/>
+    </enum>
+    <enum name="SERIAL_CONTROL_FLAG" bitmask="true">
+      <entry value="1" name="SERIAL_CONTROL_FLAG_REPLY"/>
+      <entry value="2" name="SERIAL_CONTROL_FLAG_RESPOND"/>
+      <entry value="4" name="SERIAL_CONTROL_FLAG_EXCLUSIVE"/>
+      <entry value="8" name="SERIAL_CONTROL_FLAG_BLOCKING"/>
+      <entry value="16" name="SERIAL_CONTROL_FLAG_MULTI"/>
+    </enum>
+    <enum name="GPS_FIX_TYPE">
+      <entry value="0" name="GPS_FIX_TYPE_NO_GPS"/>
+      <entry value="1" name="GPS_FIX_TYPE_NO_FIX"/>
+      <entry value="2" name="GPS_FIX_TYPE_2D_FIX"/>
+      <entry value="3" name="GPS_FIX_TYPE_3D_FIX"/>
+      <entry value="4" name="GPS_FIX_TYPE_DGPS"/>
+      <entry value="5" name="GPS_FIX_TYPE_RTK_FLOAT"/>
+      <entry value="6" name="GPS_FIX_TYPE_RTK_FIXED"/>
+    </enum>
+  </enums>
   <messages>
     <message id="0" name="HEARTBEAT">
+      <description>HEARTBEAT (common.xml).</description>
       <field type="uint8_t" name="type"/>
       <field type="uint8_t" name="autopilot"/>
       <field type="uint8_t" name="base_mode"/>
@@ -15,16 +61,19 @@
       <field type="uint8_t_mavlink_version" name="mavlink_version"/>
     </message>
     <message id="20" name="PARAM_REQUEST_READ">
+      <description>PARAM_REQUEST_READ (common.xml).</description>
       <field type="uint8_t" name="target_system"/>
       <field type="uint8_t" name="target_component"/>
       <field type="char[16]" name="param_id"/>
       <field type="int16_t" name="param_index"/>
     </message>
     <message id="21" name="PARAM_REQUEST_LIST">
+      <description>PARAM_REQUEST_LIST (common.xml).</description>
       <field type="uint8_t" name="target_system"/>
       <field type="uint8_t" name="target_component"/>
     </message>
     <message id="22" name="PARAM_VALUE">
+      <description>PARAM_VALUE (common.xml).</description>
       <field type="char[16]" name="param_id"/>
       <field type="float" name="param_value"/>
       <field type="uint8_t" name="param_type"/>
@@ -32,6 +81,7 @@
       <field type="uint16_t" name="param_index"/>
     </message>
     <message id="23" name="PARAM_SET">
+      <description>PARAM_SET (common.xml).</description>
       <field type="uint8_t" name="target_system"/>
       <field type="uint8_t" name="target_component"/>
       <field type="char[16]" name="param_id"/>
@@ -39,6 +89,7 @@
       <field type="uint8_t" name="param_type"/>
     </message>
     <message id="24" name="GPS_RAW_INT">
+      <description>GPS_RAW_INT (common.xml).</description>
       <field type="uint64_t" name="time_usec"/>
       <field type="uint8_t" name="fix_type"/>
       <field type="int32_t" name="lat"/>
@@ -58,6 +109,7 @@
       <field type="uint16_t" name="yaw"/>
     </message>
     <message id="76" name="COMMAND_LONG">
+      <description>COMMAND_LONG (common.xml).</description>
       <field type="uint8_t" name="target_system"/>
       <field type="uint8_t" name="target_component"/>
       <field type="uint16_t" name="command"/>
@@ -71,6 +123,7 @@
       <field type="float" name="param7"/>
     </message>
     <message id="77" name="COMMAND_ACK">
+      <description>COMMAND_ACK (common.xml).</description>
       <field type="uint16_t" name="command"/>
       <field type="uint8_t" name="result"/>
       <extensions/>
@@ -80,6 +133,7 @@
       <field type="uint8_t" name="target_component"/>
     </message>
     <message id="126" name="SERIAL_CONTROL">
+      <description>SERIAL_CONTROL (common.xml).</description>
       <field type="uint8_t" name="device"/>
       <field type="uint8_t" name="flags"/>
       <field type="uint16_t" name="timeout"/>
@@ -90,7 +144,14 @@
       <field type="uint8_t" name="target_system"/>
       <field type="uint8_t" name="target_component"/>
     </message>
+    <message id="251" name="NAMED_VALUE_FLOAT">
+      <description>NAMED_VALUE_FLOAT (common.xml).</description>
+      <field type="uint32_t" name="time_boot_ms"/>
+      <field type="char[10]" name="name"/>
+      <field type="float" name="value"/>
+    </message>
     <message id="253" name="STATUSTEXT">
+      <description>STATUSTEXT (common.xml).</description>
       <field type="uint8_t" name="severity"/>
       <field type="char[50]" name="text"/>
       <extensions/>

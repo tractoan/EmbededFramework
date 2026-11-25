@@ -2,7 +2,7 @@
 
 Yêu cầu (cập nhật được, dùng làm đầu vào cho prompt): [`REQUIREMENTS.md`](REQUIREMENTS.md).
 
-Firmware chạy trên **CPU nhúng (Linux)** để kiểm tra bo mạch, báo kết quả lên **phần mềm giao diện qua MAVLink v2**.
+Firmware chạy trên **CPU nhúng (Linux)** để kiểm tra bo mạch, báo kết quả lên **phần mềm giao diện qua MAVLink v1** (bản tin dùng kiểu do `mavgen` sinh).
 
 | Phần cứng | Kiểm tra |
 |---|---|
@@ -18,8 +18,9 @@ Firmware chạy trên **CPU nhúng (Linux)** để kiểm tra bo mạch, báo k�
  products/hw_bringup   product.cpp (lắp ráp) · bringup_config.hpp (ánh xạ cổng/IMU) · mavlink_dialect.cpp (Event <-> bản tin)
  app/business          SerialBringup (loopback, vai trò cổng) · GnssBringup (luật 5 s, fix/thô/lệnh) · IoBringup · ImuBringup
                        (chỉ CHÍNH SÁCH, nói chuyện qua Event/Param + interface service)
- communication/mavlink2 Mavlink2Protocol: khung v2 (+nhận v1), heartbeat, PARAM_* <-> ParamStore, COMMAND_LONG/ACK, IDialect
-   dialects/bringup    định nghĩa bản tin 62000..62005 trên dây (struct, offset, CRC_EXTRA) – không phụ thuộc nghiệp vụ
+ communication/mavlink MavlinkV1Protocol: khung v1, heartbeat, PARAM_* <-> ParamStore, COMMAND_LONG/ACK, STATUSTEXT,
+                       dialect của sản phẩm (MessageSet + IDialect), adapter kiểu mavgen (mavlink/mavgen.hpp)
+   dialects/bringup    mã C do mavgen sinh từ bringup.xml (bản tin 180..185 + chuẩn dùng tới) – không phụ thuộc nghiệp vụ
  communication/net     UdpStream: kênh MAVLink thứ hai qua mạng (khi target có TCP/IP)
  services              SerialPortBank (thread/cổng: Loopback|Stream|External) · SerialStreamPort (IUart trên cổng Stream)
                        · SensorScheduler của framework: mỗi IMU một nhóm Blocking (thread imu0/imu1), GNSS một nhóm
@@ -48,40 +49,52 @@ Luồng: thread cổng/IMU → service (atomic, ring buffer) → module (thread 
   console 4 · LED 4 · giám sát output `out_sup` 15 (Realtime, của framework, có vì DO là actuator). Xem lúc chạy: `sys tasks`. Trên target `linux_cpu` priority là SCHED_FIFO thật
   (`EP_POSIX_REALTIME`; cần root hoặc `setcap cap_sys_nice+ep firmware`, không có quyền thì chạy SCHED_OTHER).
 
-> Framework có hai giao thức MAVLink: `communication/mavlink/` (v1, bảng ánh xạ telemetry `NAMED_VALUE_FLOAT`, dùng bởi
-> thermo_pro) và `communication/mavlink2/` (v2 + dialect). Sản phẩm này cần v2 vì bản tin riêng có msgid 62000–62004
-> (v1 chỉ có msgid 8 bit) và dùng `SERIAL_CONTROL`, nên chỉ link `ep_proto_mavlink2`.
+> Dùng chung giao thức `communication/mavlink/` (MAVLink v1) với thermo_pro; bản tin riêng của sản phẩm qua dialect
+> (`Map::messages` + `Map::dialect`). v1 có msgid 8 bit nên bản tin riêng dùng ID 180–185 (không trùng bản tin chuẩn
+> firmware dùng) và không có trường mở rộng.
 
 ## Giao diện MAVLink
 
-Dialect: [`tools/mavlink/bringup.xml`](../../tools/mavlink/bringup.xml) (include `common.xml`) – phần mềm giao diện sinh mã
-bằng `mavgen` (C#, C++, Python...).
+**MAVLink v1** (STX `0xFE`, msgid 8 bit). Dialect: [`tools/mavlink/bringup.xml`](../../tools/mavlink/bringup.xml)
+(include `common_subset.xml` – đúng các bản tin chuẩn firmware dùng, định nghĩa giống hệt `common.xml`). Firmware và
+phần mềm giao diện sinh mã từ cùng XML bằng `mavgen` (wire protocol **1.0**; C#, C++, Python...).
 
 Ba phần của dialect trong firmware:
 | Phần | Ở đâu | Phụ thuộc |
 |---|---|---|
-| Định nghĩa gốc | `tools/mavlink/bringup.xml` | – |
-| Bản tin trên dây (struct, offset, CRC_EXTRA, `rx_crc_extra()`) | `communication/mavlink2/dialects/bringup/` (`mavlink2::bringup`, `ep_mavlink2_bringup`) | chỉ codec MAVLink v2 |
-| Ánh xạ Event nghiệp vụ <-> bản tin (`BringupDialect : mavlink2::IDialect`) | `products/hw_bringup/mavlink_dialect.cpp` | event bring-up (app/business) – vì vậy ở lớp product |
+| Định nghĩa gốc | `tools/mavlink/bringup.xml`, `common_subset.xml` | – |
+| Mã C do mavgen sinh (`mavlink_<msg>_t`, `mavlink_msg_<msg>_decode()`, `MAVLINK_MSG_ID_*`, enum, bảng độ dài/CRC_EXTRA) | `communication/mavlink/dialects/bringup/generated/` (`ep_mavlink_bringup`, header-only, commit trong repo) | – |
+| Ánh xạ Event nghiệp vụ <-> bản tin (`BringupDialect : mavlink::IDialect`, `mavlink_map()`) | `products/hw_bringup/mavlink_dialect.cpp` | event bring-up (app/business) – vì vậy ở lớp product |
 
-Thêm bản tin: sửa XML → thêm struct ở `dialects/bringup/.../messages.hpp` (`ctest` đối chiếu CRC_EXTRA/độ dài với XML)
-→ thêm ánh xạ ở `mavlink_dialect.cpp` (bản tin giao diện gửi xuống: thêm vào `rx_crc_extra()`). System/component của firmware: 1/1; heartbeat 1 Hz (`MAV_TYPE_ONBOARD_CONTROLLER`).
+Thêm/sửa bản tin: sửa XML → `tools/mavlink/generate_c.sh` (cần `pip install pymavlink`) → commit `generated/` → thêm ánh xạ
+ở `mavlink_dialect.cpp` bằng kiểu mavgen:
+
+```cpp
+mavlink_io_status_t m{};  m.input_mask = ...;  EP_MAVGEN_SEND(tx, IO_STATUS, m);          // gửi (struct mavgen)
+mavlink_message_t msg;  mavlink::mavgen::to_message(frame, msg);                          // nhận
+mavlink_output_set_t o;  mavlink_msg_output_set_decode(&msg, &o);
+```
+
+Bảng message cho giao thức lấy thẳng từ mã sinh (`MAVLINK_MESSAGE_LENGTHS` / `MAVLINK_MESSAGE_CRCS`), nên bản tin mới
+được nhận/gửi ngay. `ctest` (`mavlink_dialect_check`) đối chiếu độ dài/CRC_EXTRA của mã sinh và của giao thức với XML;
+test `bringup_mavlink_v1_*` giải khung firmware bằng chính thư viện C của mavgen (`mavlink_parse_char`) và đưa khung do
+`mavlink_msg_<x>_pack()` đóng gói vào firmware. System/component của firmware: 1/1; heartbeat 1 Hz (`MAV_TYPE_ONBOARD_CONTROLLER`).
 
 | Chiều | Bản tin | Nội dung |
 |---|---|---|
-| ↑ | `BRINGUP_STATUS` (62000) 1 Hz | trạng thái GNSS (DETECTING/CONNECTED/ABSENT), byte rx/tx, baudrate, cổng GCS/GNSS |
-| ↑ | `SERIAL_LOOPBACK_STATUS` (62001) `ser.report_ms` | `ok_mask`, `tested_mask`, vai trò + kết quả + số lần pass/fail từng cổng |
-| ↑ | `IO_STATUS` (62002) | `input_mask`, `output_mask`, `output_state` (mở rộng v2: 0 active, 1 chưa arm, 2 đã arm chờ lệnh, 3 deadman…) – khi input đổi, sau mỗi lệnh output / arm, định kỳ |
-| ↑ | `IMU_DATA` (62004) `imu.rate_hz` | gyro rad/s, accel m/s², tần số, số khung/lỗi, cờ, 48 byte khung thô |
-| ↑ | `GNSS_FIX` (62005), mỗi chu kỳ đo | firmware giải mã NMEA: giờ UTC trong ngày + ngày (+ thời gian UNIX), lat/lon (degE7), độ cao, HDOP, tốc độ, hướng, chất lượng fix, số vệ tinh, cờ hợp lệ |
+| ↑ | `BRINGUP_STATUS` (180) 1 Hz | trạng thái GNSS (DETECTING/CONNECTED/ABSENT), byte rx/tx, baudrate, cổng GCS/GNSS |
+| ↑ | `SERIAL_LOOPBACK_STATUS` (181) `ser.report_ms` | `ok_mask`, `tested_mask`, vai trò + kết quả + số lần pass/fail từng cổng |
+| ↑ | `IO_STATUS` (182) | `input_mask`, `output_mask`, `output_state` (0 active, 1 chưa arm, 2 đã arm chờ lệnh, 3 deadman…) – khi input đổi, sau mỗi lệnh output / arm, định kỳ |
+| ↑ | `IMU_DATA` (184) `imu.rate_hz` | gyro rad/s, accel m/s², tần số, số khung/lỗi, cờ, 48 byte khung thô |
+| ↑ | `GNSS_FIX` (185), mỗi chu kỳ đo | firmware giải mã NMEA: giờ UTC trong ngày + ngày (+ thời gian UNIX), lat/lon (degE7), độ cao, HDOP, tốc độ, hướng, chất lượng fix, số vệ tinh, cờ hợp lệ |
 | ↑ | `GPS_RAW_INT` (24, chuẩn), cùng lúc | cùng dữ liệu theo bản tin chuẩn (QGroundControl/công cụ MAVLink hiển thị được ngay) |
 | ↑ | `SERIAL_CONTROL` (device=GPS1, flags=REPLY) | dữ liệu thô từ máy thu GNSS (tắt bằng `gnss.forward=0`) |
 | ↑ | `STATUSTEXT` | sự kiện: GNSS phát hiện/vắng, cổng PASS↔FAIL, IMU mất/có dữ liệu |
-| ↓ | `OUTPUT_SET` (62003) | `out = (out & ~mask) \| (value & mask)` → trả `IO_STATUS` |
+| ↓ | `OUTPUT_SET` (183) | `out = (out & ~mask) \| (value & mask)` → trả `IO_STATUS` |
 | ↓ | `COMMAND_LONG` `MAV_CMD_DO_SET_RELAY` | param1 = kênh output, param2 = 0/1 |
 | ↓ | `COMMAND_LONG` `MAV_CMD_COMPONENT_ARM_DISARM` | param1 = 1 arm / 0 disarm nhóm DO (disarm → mọi DO tắt; lệnh output khi chưa arm bị từ chối + `STATUSTEXT`) |
 | ↓ | `SERIAL_CONTROL` (device=GPS1) | lệnh cấu hình gửi tới máy thu (`data[count]`); `baudrate`≠0 → đổi tốc độ cổng GNSS trước |
-| ↓↑ | `PARAM_REQUEST_LIST/READ`, `PARAM_SET` → `PARAM_VALUE` | tham số (kiểu INT32, mã hóa C-cast) |
+| ↓↑ | `PARAM_REQUEST_LIST/READ`, `PARAM_SET` → `PARAM_VALUE` | tham số (`PARAM_VALUE` kiểu REAL32: số nguyên gửi dưới dạng float; `PARAM_SET` làm tròn về số nguyên) |
 | ↓ | `COMMAND_LONG` `MAV_CMD_PREFLIGHT_STORAGE` | param1: 0 đọc NV, 1 lưu NV, 2 mặc định |
 
 Lệnh GNSS chỉ được gửi khi máy thu ở trạng thái CONNECTED (ngược lại: bỏ và báo `STATUSTEXT`) – quy tắc của

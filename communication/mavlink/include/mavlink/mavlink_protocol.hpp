@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 
+#include "mavlink/dialect.hpp"
 #include "mavlink/mavlink_map.hpp"
 #include "mavlink/mavlink_v1.hpp"
 #include "osal/mutex.hpp"
@@ -13,13 +14,14 @@ namespace mavlink {
 //  - COMMAND_LONG -> Map::commands -> COMMAND_ACK
 //  - Event -> NAMED_VALUE_FLOAT / STATUSTEXT
 //  - Theo dõi HEARTBEAT của trạm mặt đất (GCS): log khi kết nối / mất kết nối
+//  - Dialect của sản phẩm (Map::messages + Map::dialect): bản tin riêng, vd. kiểu do mavgen sinh
 // Chạy trên mọi IByteStream: UART, TCP, UDP.
-class MavlinkV1Protocol final : public comm::IProtocol, public msg::IEventListener {
+class MavlinkV1Protocol final : public comm::IProtocol, public msg::IEventListener, private Sender {
 public:
     static constexpr std::uint32_t kGcsTimeoutMs = 3000;
     static constexpr std::size_t kParamsPerPoll  = 4;   // giãn PARAM_VALUE khi gửi danh sách
 
-    explicit MavlinkV1Protocol(const Map& map) : map_(map) {}
+    explicit MavlinkV1Protocol(const Map& map) : map_(map) { parser_.set_messages(map.messages); }
 
     comm::ProtocolId id() const override { return comm::proto::kMavlink; }
     const char* name() const override { return "mavlink"; }
@@ -28,7 +30,9 @@ public:
     void detach() override;
     void on_rx(const std::uint8_t* data, std::size_t len) override;
     void poll(std::uint64_t now_ms) override;
-    bool probe(const std::uint8_t* data, std::size_t len) const override { return is_valid_frame(data, len); }
+    bool probe(const std::uint8_t* data, std::size_t len) const override {
+        return is_valid_frame(data, len, nullptr, map_.messages);
+    }
 
     void on_event(const msg::Event& e) override;   // telemetry / statustext / trạng thái (mọi thread)
 
@@ -39,7 +43,9 @@ public:
 private:
     static void on_frame(void* self, const Frame& f);
     void handle(const Frame& f);
-    void send(std::uint8_t msgid, const std::uint8_t* payload, std::size_t len);
+    bool send(std::uint8_t msgid, const std::uint8_t* payload, std::size_t len) override;   // Sender
+    std::uint8_t system_id() const override { return map_.system_id; }
+    std::uint8_t component_id() const override { return map_.component_id; }
     void send_heartbeat();
     void send_param(std::size_t index);
     void send_ack(std::uint16_t command, std::uint8_t result);

@@ -19,7 +19,7 @@
 | Mã | Yêu cầu | Trạng thái |
 |---|---|---|
 | GEN-01 | Phần mềm nhúng chạy trên **CPU** (Linux) để bring-up phần cứng, xây dựng trên framework `EmbededFramework` (đúng phân lớp HAL / OSAL / Services / Middleware / App / Product). | Đã làm |
-| GEN-02 | Giao tiếp với **phần mềm giao diện** (GUI) qua **MAVLink v2** trên một cổng serial. | Đã làm |
+| GEN-02 | Giao tiếp với **phần mềm giao diện** (GUI) qua **MAVLink v1** trên một cổng serial (bản tin dùng kiểu do mavgen sinh). | Đã làm |
 | GEN-03 | Chạy được trên **bản mô phỏng** (PC, không cần phần cứng) để phát triển GUI và test tự động. | Đã làm |
 | GEN-04 | Một phần cứng hỏng/thiếu **không làm dừng** firmware; các phần còn lại vẫn được kiểm tra và báo cáo. | Đã làm |
 | GEN-05 | Mọi sự kiện quan trọng được báo cho người vận hành (GUI: `STATUSTEXT`; console: log). | Đã làm |
@@ -66,7 +66,7 @@
 | GNS-05 | GUI đổi được baudrate cổng máy thu. | trường `baudrate` của `SERIAL_CONTROL` | Đã làm |
 | GNS-06 | Chỉ dò máy thu lúc khởi động; cắm máy thu sau 5 s thì phải khởi động lại. | | Đã làm |
 | GNS-07 | _(vd. nhận dạng chặt hơn: chỉ coi là GNSS khi nhận đúng câu NMEA/UBX hợp lệ?)_ | | Chờ |
-| GNS-08 | Giải mã NMEA của máy thu, gửi **thời gian (UTC), vĩ độ, kinh độ** lên PC. | GGA + RMC, mọi talker, bắt buộc checksum; `GNSS_FIX` (62005) + `GPS_RAW_INT` mỗi chu kỳ đo | Đã làm |
+| GNS-08 | Giải mã NMEA của máy thu, gửi **thời gian (UTC), vĩ độ, kinh độ** lên PC. | GGA + RMC, mọi talker, bắt buộc checksum; `GNSS_FIX` (185) + `GPS_RAW_INT` mỗi chu kỳ đo | Đã làm |
 
 ---
 
@@ -105,8 +105,8 @@
 
 | Mã | Yêu cầu | Mặc định hiện tại | Trạng thái |
 |---|---|---|---|
-| MAV-01 | MAVLink v2; nhận cả v1. | sysid 1, compid 1, heartbeat 1 Hz | Đã làm |
-| MAV-02 | Dialect riêng cho phép GUI sinh mã bằng mavgen. | `tools/mavlink/bringup.xml`, ID 62000–62004 | Đã làm |
+| MAV-01 | MAVLink **v1** (STX 0xFE, msgid 8 bit). | sysid 1, compid 1, heartbeat 1 Hz | Đã làm |
+| MAV-02 | Dialect riêng cho phép GUI sinh mã bằng mavgen; firmware dùng chính mã mavgen sinh từ cùng XML. | `tools/mavlink/bringup.xml` (wire protocol 1.0), ID 180–185; mã C ở `communication/mavlink/dialects/bringup/generated` | Đã làm |
 | MAV-03 | Gửi lên: trạng thái loopback. | `SERIAL_LOOPBACK_STATUS` mỗi `ser.report_ms` = 500 ms | Đã làm |
 | MAV-04 | Gửi lên: trạng thái input (và output). | `IO_STATUS` | Đã làm |
 | MAV-05 | Gửi lên: dữ liệu IMU. | `IMU_DATA` | Đã làm |
@@ -174,6 +174,7 @@
 | 2026-11-19 | | GNSS dùng được như cảm biến của framework: `device::NmeaFixParser` (Parser của `StreamSensorTask`, một fix mỗi epoch); `svc::GnssReceiver` dùng cùng bộ gom (bỏ luật 2 s theo đồng hồ: RMC ra fix khi chưa thấy GGA hoặc ≥ 2 RMC từ GGA cuối). Không đổi yêu cầu của sản phẩm. |
 | 2026-11-19 | | Bỏ `svc::GnssReceiver`: GNSS chỉ còn một đường – cảm biến của framework (`svc::SerialStreamPort` → `StreamSensorTask<NmeaFixParser>` → `Topic<GnssFix>`, thread `gnss`); lệnh/đổi baud do worker `gnss_tx` của `GnssBringup` ghi. +1 thread (21). Không đổi yêu cầu. |
 | 2026-11-25 | | Cập nhật theo main (PR #12…#17: tick RTOS, CI + giả lập, cảm biến nhiệt, runtime, SMP): HAL `linux_cpu` bỏ `<net/if.h>` (luật phân lớp mức include mới); mã framework của nhánh chuyển sang dải riêng 101+ (SRC-101…107, HAL-101…104, DEV-101…105, SVC-101…104, COMM-101/102, DD-101/102, DEF-101…107, PROD-101…103, VER-101/102, PLN-101/102, TGT-101, UTIL-101). Không đổi yêu cầu. |
+| 2026-11-25 | | MAV-01, MAV-02: chuyển sang **MAVLink v1** của framework; bản tin riêng đổi ID 62000–62005 → 180–185 (v1: msgid 8 bit), `IO_STATUS.output_state` thành trường thường (v1 không có trường mở rộng); firmware dùng kiểu bản tin do mavgen sinh. Sửa `SERIAL_CONTROL` device GPS1 = 2 (trước đây gửi/nhận 1 = TELEM2). GUI cũ (v2) phải sinh lại mã từ `bringup.xml`. |
 | | | |
 
 ---

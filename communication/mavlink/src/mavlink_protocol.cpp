@@ -34,14 +34,14 @@ void MavlinkV1Protocol::detach() {
 }
 
 // ------------------------------------------------------------------- gửi
-void MavlinkV1Protocol::send(std::uint8_t msgid, const std::uint8_t* payload, std::size_t len) {
+bool MavlinkV1Protocol::send(std::uint8_t msgid, const std::uint8_t* payload, std::size_t len) {
     std::uint8_t frame[kMaxFrame];
     osal::LockGuard g(tx_mtx_);
-    if (io_ == nullptr) return;
-    const std::size_t n = encode(frame, seq_, map_.system_id, map_.component_id, msgid, payload, len);
-    if (n == 0) return;
+    if (io_ == nullptr) return false;
+    const std::size_t n = encode(frame, seq_, map_.system_id, map_.component_id, msgid, payload, len, map_.messages);
+    if (n == 0) return false;
     ++seq_;
-    io_->write(frame, n, 100);
+    return io_->write(frame, n, 100) == n;
 }
 
 void MavlinkV1Protocol::send_heartbeat() {
@@ -142,7 +142,9 @@ void MavlinkV1Protocol::handle(const Frame& f) {
             send_ack(cmd, result);
             break;
         }
-        default: break;   // các message khác: bỏ qua
+        default:   // bản tin riêng của sản phẩm (nếu có dialect), còn lại bỏ qua
+            if (map_.dialect != nullptr) map_.dialect->on_message(f, *services_, *this);
+            break;
     }
 }
 
@@ -167,6 +169,7 @@ void MavlinkV1Protocol::poll(std::uint64_t now_ms) {
 
 // ----------------------------------------------- Event -> MAVLink (mọi thread)
 void MavlinkV1Protocol::on_event(const msg::Event& e) {
+    if (map_.dialect != nullptr) map_.dialect->on_event(e, *this);
     for (std::size_t k = 0; k < map_.state_count; ++k) {
         std::uint8_t s = 0;
         if (map_.states[k].event == e.id && map_.states[k].state(e, s)) mav_state_ = s;

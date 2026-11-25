@@ -7,12 +7,16 @@
 //   StatusText      : Event -> STATUSTEXT (thông báo cho người vận hành)
 //   SystemState     : Event -> trường system_status của HEARTBEAT
 //   Command         : COMMAND_LONG -> hành động -> COMMAND_ACK
+//   Dialect         : bản tin riêng của sản phẩm (bảng messages + IDialect; kiểu mavgen qua mavlink/mavgen.hpp)
 #include <cstddef>
 #include <cstdint>
 
 #include "comm/protocol.hpp"
+#include "mavlink/mavlink_v1.hpp"
 
 namespace mavlink {
+
+class IDialect;
 
 struct Telemetry {
     msg::EventId event;
@@ -49,6 +53,9 @@ struct Map {
     std::size_t state_count;
     const Command* commands;
     std::size_t command_count;
+    // Tùy chọn (sản phẩm không có dialect riêng bỏ trống): message thêm + ánh xạ Event <-> bản tin riêng.
+    const MessageSet* messages = nullptr;
+    IDialect* dialect          = nullptr;
 };
 
 template <typename T, std::size_t N>

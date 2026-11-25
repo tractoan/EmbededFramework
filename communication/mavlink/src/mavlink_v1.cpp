@@ -26,10 +26,34 @@ const MessageInfo* find_message(std::uint8_t id) {
     return nullptr;
 }
 
+bool MessageSet::find(std::uint8_t id, MessageInfo& out) const {
+    if (lengths_ != nullptr && crcs_ != nullptr) {
+        if (lengths_[id] == 0) return false;
+        out = MessageInfo{id, lengths_[id], crcs_[id]};
+        return true;
+    }
+    for (std::size_t i = 0; i < count_; ++i) {
+        if (list_[i].id == id) {
+            out = list_[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+bool lookup(std::uint8_t id, const MessageSet* extra, MessageInfo& out) {
+    if (const MessageInfo* m = find_message(id)) {
+        out = *m;
+        return true;
+    }
+    return extra != nullptr && extra->find(id, out);
+}
+
 std::size_t encode(std::uint8_t* out, std::uint8_t seq, std::uint8_t sysid, std::uint8_t compid, std::uint8_t msgid,
-                   const std::uint8_t* payload, std::size_t len) {
-    const MessageInfo* info = find_message(msgid);
-    if (info == nullptr || len != info->length) return 0;
+                   const std::uint8_t* payload, std::size_t len, const MessageSet* extra) {
+    MessageInfo m{};
+    if (!lookup(msgid, extra, m) || len != m.length) return 0;
+    const MessageInfo* info = &m;
     out[0] = kStx;
     out[1] = static_cast<std::uint8_t>(len);
     out[2] = seq;
@@ -42,13 +66,13 @@ std::size_t encode(std::uint8_t* out, std::uint8_t seq, std::uint8_t sysid, std:
     return kHeaderLen + len + 2;
 }
 
-bool is_valid_frame(const std::uint8_t* data, std::size_t len, std::size_t* frame_len) {
+bool is_valid_frame(const std::uint8_t* data, std::size_t len, std::size_t* frame_len, const MessageSet* extra) {
     if (len < kHeaderLen + 2 || data[0] != kStx) return false;
     const std::size_t need = kHeaderLen + data[1] + 2;
     if (len < need) return false;
-    const MessageInfo* info = find_message(data[5]);
-    if (info == nullptr || data[1] != info->length) return false;
-    if (get_u16(data + kHeaderLen + data[1]) != frame_crc(data, data[1], info->crc_extra)) return false;
+    MessageInfo info{};
+    if (!lookup(data[5], extra, info) || data[1] != info.length) return false;
+    if (get_u16(data + kHeaderLen + data[1]) != frame_crc(data, data[1], info.crc_extra)) return false;
     if (frame_len != nullptr) *frame_len = need;
     return true;
 }
@@ -72,7 +96,7 @@ void Parser::feed(const std::uint8_t* data, std::size_t len, Callback cb, void* 
             if (n_ < need) break;   // chờ thêm byte
 
             std::size_t flen = 0;
-            if (is_valid_frame(buf_, n_, &flen)) {
+            if (is_valid_frame(buf_, n_, &flen, extra_)) {
                 ++frames_ok_;
                 const Frame f{buf_[2], buf_[3], buf_[4], buf_[5], buf_[1], buf_ + kHeaderLen};
                 if (cb != nullptr) cb(ctx, f);

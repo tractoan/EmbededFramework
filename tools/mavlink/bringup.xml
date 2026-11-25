@@ -1,9 +1,13 @@
 <?xml version="1.0"?>
 <!--
   Dialect MAVLink của firmware bring-up phần cứng (products/hw_bringup).
-  Phần mềm giao diện sinh mã từ file này bằng mavgen (C, C#, Python, Java...):
-      mavgen.py (lang CS, wire protocol 2.0) bringup.xml
-  common.xml (MAVLink chuẩn) được include: HEARTBEAT, STATUSTEXT, SERIAL_CONTROL, COMMAND_LONG/ACK, PARAM_*.
+  Giao thức: MAVLink **v1** (msgid 8 bit -> ID riêng 180..185; không dùng trường mở rộng).
+  Firmware và phần mềm giao diện sinh mã từ file này bằng mavgen (C, C#, Python, Java...):
+      tools/mavlink/generate_c.sh                       (mã C của firmware: communication/mavlink/dialects/bringup/generated)
+      mavgen.py (lang CS, wire protocol 1.0) bringup.xml (vd. giao diện C#)
+  common_subset.xml được include: đúng các bản tin chuẩn firmware dùng (HEARTBEAT, PARAM_*, COMMAND_LONG/ACK,
+  GPS_RAW_INT, SERIAL_CONTROL, NAMED_VALUE_FLOAT, STATUSTEXT), định nghĩa giống hệt common.xml -> tương thích dây
+  với công cụ MAVLink chuẩn.
 
   Dữ liệu firmware -> giao diện:
     BRINGUP_STATUS (1 Hz), SERIAL_LOOPBACK_STATUS (ser.report_ms), IO_STATUS (khi đổi + io.report_ms),
@@ -17,7 +21,7 @@
     PARAM_REQUEST_LIST / PARAM_SET, COMMAND_LONG(MAV_CMD_PREFLIGHT_STORAGE: param1=1 lưu tham số).
 -->
 <mavlink>
-  <include>common.xml</include>
+  <include>common_subset.xml</include>
   <version>3</version>
   <dialect>62</dialect>
   <enums>
@@ -60,7 +64,7 @@
     </enum>
   </enums>
   <messages>
-    <message id="62000" name="BRINGUP_STATUS">
+    <message id="180" name="BRINGUP_STATUS">
       <description>Overall bring-up state (1 Hz).</description>
       <field type="uint32_t" name="time_boot_ms" units="ms">Time since boot.</field>
       <field type="uint32_t" name="gnss_rx_bytes">Bytes received from the GNSS port.</field>
@@ -71,7 +75,7 @@
       <field type="uint8_t" name="gnss_port">Serial index reserved for the GNSS receiver (255: none).</field>
       <field type="uint8_t" name="serial_count">Number of serial ports.</field>
     </message>
-    <message id="62001" name="SERIAL_LOOPBACK_STATUS">
+    <message id="181" name="SERIAL_LOOPBACK_STATUS">
       <description>Loopback test result of every serial port.</description>
       <field type="uint32_t[12]" name="pass_count">Passed tests per port.</field>
       <field type="uint32_t[12]" name="fail_count">Failed tests per port.</field>
@@ -81,24 +85,23 @@
       <field type="uint8_t[12]" name="role" enum="BRINGUP_SERIAL_ROLE">Role of each port.</field>
       <field type="uint8_t[12]" name="result" enum="BRINGUP_LOOP_RESULT">Last loopback result of each port.</field>
     </message>
-    <message id="62002" name="IO_STATUS">
+    <message id="182" name="IO_STATUS">
       <description>Digital inputs and outputs (on change and periodically).</description>
       <field type="uint32_t" name="time_boot_ms" units="ms">Time since boot.</field>
       <field type="uint32_t" name="input_mask">Bit i: level of digital input i.</field>
       <field type="uint32_t" name="output_mask">Bit i: commanded level of digital output i.</field>
       <field type="uint8_t" name="input_count">Number of digital inputs.</field>
       <field type="uint8_t" name="output_count">Number of digital outputs.</field>
-      <extensions/>
       <field type="uint8_t" name="output_state" enum="BRINGUP_OUTPUT_STATE">State of the digital output group (outputs are all off unless ACTIVE).</field>
     </message>
-    <message id="62003" name="OUTPUT_SET">
+    <message id="183" name="OUTPUT_SET">
       <description>Set digital outputs: out = (out AND NOT mask) OR (value AND mask). Answered by IO_STATUS.</description>
       <field type="uint32_t" name="mask">Outputs to change.</field>
       <field type="uint32_t" name="value">New levels.</field>
       <field type="uint8_t" name="target_system">System ID.</field>
       <field type="uint8_t" name="target_component">Component ID.</field>
     </message>
-    <message id="62004" name="IMU_DATA">
+    <message id="184" name="IMU_DATA">
       <description>Latest decoded sample and frame statistics of one SDLC/HDLC IMU.</description>
       <field type="uint32_t" name="time_boot_ms" units="ms">Time since boot.</field>
       <field type="uint32_t" name="frame_count">Valid frames received.</field>
@@ -114,7 +117,7 @@
       <field type="uint8_t" name="raw_len">Valid bytes in raw.</field>
       <field type="uint8_t[48]" name="raw">Start of the last raw frame (for ICD cross-check).</field>
     </message>
-    <message id="62005" name="GNSS_FIX">
+    <message id="185" name="GNSS_FIX">
       <description>Position and UTC time decoded by the firmware from the receiver's NMEA GGA/RMC sentences.</description>
       <field type="uint64_t" name="time_unix_usec" units="us">UTC time as UNIX epoch (0: date not known yet).</field>
       <field type="uint32_t" name="time_utc_ms" units="ms">UTC time of day (ms since 00:00:00).</field>

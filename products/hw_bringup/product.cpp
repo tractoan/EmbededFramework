@@ -12,7 +12,7 @@
 #include "comm/cli_protocol.hpp"
 #include "imu_bringup/imu_bringup.hpp"
 #include "io_bringup/io_bringup.hpp"
-#include "mavlink2/mavlink_protocol.hpp"
+#include "mavlink/mavlink_protocol.hpp"
 #include "mavlink_dialect.hpp"
 #include "gnss_bringup/gnss_bringup.hpp"
 #include "serial_bringup/serial_bringup.hpp"
@@ -165,12 +165,6 @@ core::Status setup_modules(app::ModuleManager& modules) {
     return st;
 }
 
-// Ánh xạ Event <-> bản tin dùng chung cho mọi kênh MAVLink (không có trạng thái).
-BringupDialect& dialect() {
-    static BringupDialect d;
-    return d;
-}
-
 #if EP_HAS_NET
 // Kênh MAVLink thứ hai qua UDP: phần mềm giao diện kết nối qua mạng (QGroundControl: UDP link tới
 // <ip>:kGcsUdpPort). Mỗi kênh một instance giao thức; telemetry được gửi trên cả hai kênh.
@@ -183,7 +177,7 @@ core::Status setup_network_link(app::ProductSetup& s) {
              core::to_string(st));
         return core::Status::Ok;   // không chặn bring-up: cổng serial vẫn dùng được
     }
-    static mavlink2::Mavlink2Protocol udp_mavlink(dialect());
+    static mavlink::MavlinkV1Protocol udp_mavlink(mavlink_map());
     LOGI(kTag, "GUI link also on UDP port %u", static_cast<unsigned>(hw::kGcsUdpPort));
     return s.links.add_channel("gcs_udp", &udp, {&udp_mavlink}, comm::proto::kMavlink, kGcsLinkPriority, 4096);
 }
@@ -211,7 +205,7 @@ core::Status setup_links(app::ProductSetup& s) {
     if (!core::is_ok(st)) LOGE(kTag, "GUI port %d open failed: %s", hw::kGcsPort, core::to_string(st));
     gcs.attach(uart);
 
-    static mavlink2::Mavlink2Protocol gcs_mavlink(dialect());
+    static mavlink::MavlinkV1Protocol gcs_mavlink(mavlink_map());
     static comm::CliProtocol gcs_cli(true);
     st = s.links.add_channel("gcs", &gcs, {&gcs_mavlink, &gcs_cli}, comm::proto::kMavlink, kGcsLinkPriority, 4096);
     if (!core::is_ok(st)) return st;
