@@ -42,6 +42,7 @@ typedef struct os_event {
     INT8U OSEventType;   /* 1 = sem, 2 = mutex */
     INT16U OSEventCnt;   /* sem: count; mutex: 1 = rảnh */
     void* owner;         /* mutex: định danh thread sở hữu */
+    INT8U pip;           /* mutex: priority PIP đã giữ chỗ (0xFF = không) */
 } OS_EVENT;
 
 void OSInit(void);
@@ -74,4 +75,5 @@ void OSTimeDly(INT32U ticks);
 
 /* test hook */
 unsigned fake_ucos2_task_count(void);
+unsigned fake_ucos2_mutex_pips(void);   /* số mutex đã nhận PIP */
 #endif

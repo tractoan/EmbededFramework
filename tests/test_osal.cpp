@@ -1,6 +1,12 @@
 #include <atomic>
+#include <cstdio>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 #include "osal/detail/ticks.hpp"
+#include "osal/memory.hpp"
 #include "osal/osal.hpp"
 #include "rt_inversion.hpp"
 #include "test_framework.hpp"
@@ -189,5 +195,95 @@ TEST(osal_mutex_priority_inheritance_under_sched_fifo) {
     CHECK(r.waited_ms < 150);   // không có PI: bị chặn tới khi M quay xong (400 ms) -> hết hạn 300 ms
 #else
     std::printf("    skipped: needs Linux + POSIX OSAL port\n");
+#endif
+}
+
+TEST(osal_thread_cpu_affinity) {
+    const std::uint32_t n = osal::cpu_count();
+    CHECK(n >= 1u);
+    CHECK(osal::cpu_mask_valid(0) && osal::cpu_mask_valid(1u));
+    // Lõi không tồn tại: từ chối, không tạo thread
+    if (n < 32) {
+        osal::Thread bad;
+        int ran = 0;
+        const std::size_t threads_before = osal::thread_count();
+        const core::Status st = bad.start({"bad", osal::Priority::Normal, 2048, nullptr, 1u << n},
+                                          [](void* p) { ++*static_cast<int*>(p); }, &ran);
+        CHECK(st == core::Status::InvalidArg);
+        CHECK_EQ(osal::thread_count(), threads_before);   // không tạo / không đăng ký thread
+        bad.join();
+        CHECK_EQ(ran, 0);
+    }
+    // Mask hợp lệ: thread chạy (có ghim thật hay không tùy port; Linux kiểm tra lõi thực tế bên dưới)
+    struct Probe {
+        std::atomic<int> cpu{-1};
+        std::atomic<bool> ran{false};
+    } probe;
+    std::uint32_t target_cpu = 0;
+#if defined(__linux__) && !defined(__QNX__) && (defined(EP_POSIX_PTHREAD_MUTEX) || defined(EP_SIM_FREERTOS_SMP))
+    {   // chọn một lõi được phép (cgroup có thể giới hạn) – lõi cuối cùng còn được phép
+        cpu_set_t allowed;
+        CPU_ZERO(&allowed);
+        sched_getaffinity(0, sizeof(allowed), &allowed);
+        for (std::uint32_t i = 0; i < n && i < 32; ++i) {
+            if (CPU_ISSET(i, &allowed)) target_cpu = i;
+        }
+    }
+#endif
+    osal::Thread t;
+    CHECK(core::is_ok(t.start({"pinned", osal::Priority::Normal, 2048, nullptr, 1u << target_cpu},
+                              [](void* p) {
+                                  auto* pr = static_cast<Probe*>(p);
+#if defined(__linux__) && !defined(__QNX__) && (defined(EP_POSIX_PTHREAD_MUTEX) || defined(EP_SIM_FREERTOS_SMP))
+                                  // Tất định: mask affinity THẬT của thread phải đúng một lõi (không dựa vào việc
+                                  // thread tình cờ chạy ở đâu), rồi kiểm tra lõi đang chạy.
+                                  cpu_set_t mine;
+                                  CPU_ZERO(&mine);
+                                  pthread_getaffinity_np(pthread_self(), sizeof(mine), &mine);
+                                  int only = -1;
+                                  if (CPU_COUNT(&mine) == 1) {
+                                      for (int i = 0; i < CPU_SETSIZE; ++i) {
+                                          if (CPU_ISSET(i, &mine)) only = i;
+                                      }
+                                  }
+                                  pr->cpu = only == sched_getcpu() ? only : -3;
+#endif
+                                  pr->ran = true;
+                              },
+                              &probe)));
+    t.join();
+    CHECK(probe.ran.load());
+#if defined(__linux__) && !defined(__QNX__) && (defined(EP_POSIX_PTHREAD_MUTEX) || defined(EP_SIM_FREERTOS_SMP))
+    std::printf("    thread pinned to cpu %u of %u: ran on cpu %d\n", target_cpu, n, probe.cpu.load());
+    CHECK_EQ(probe.cpu.load(), static_cast<int>(target_cpu));
+#endif
+}
+
+TEST(osal_mutex_kinds) {
+    // Hai loại đều là mutex đúng nghĩa trên mọi port
+    osal::Mutex normal;
+    osal::Mutex pi(osal::MutexKind::PriorityInherit);
+    for (osal::Mutex* m : {&normal, &pi}) {
+        CHECK(m->try_lock(osal::kNoWait));
+        bool other = true;
+        std::thread t([&] { other = m->try_lock(osal::kNoWait); });
+        t.join();
+        CHECK(!other);
+        m->unlock();
+    }
+#if defined(FAKE_UCOS_II_H) && defined(EP_UCOS2_MUTEX_PIP_COUNT)
+    // uC/OS-II: chỉ mutex PriorityInherit tốn PIP (priority riêng giữ chỗ trong kernel); Normal không tốn;
+    // hủy mutex trả PIP về pool.
+    const unsigned before = fake_ucos2_mutex_pips();
+    {
+        osal::Mutex n2;
+        CHECK_EQ(fake_ucos2_mutex_pips(), before);
+        osal::Mutex p2(osal::MutexKind::PriorityInherit);
+        const unsigned during = fake_ucos2_mutex_pips();
+        std::printf("    uC/OS-II PIP: %u -> %u of %u (Normal mutexes take none)\n", before, during,
+                    static_cast<unsigned>(EP_UCOS2_MUTEX_PIP_COUNT));
+        CHECK_EQ(during, before + 1);   // PIP được thu hồi khi mutex bị hủy -> pool không cạn dần
+    }
+    CHECK_EQ(fake_ucos2_mutex_pips(), before);
 #endif
 }

@@ -27,8 +27,8 @@ jobs:
         include:
           - name: host + sanitizers
             jobs: host asan tsan
-          - name: product + coarse tick
-            jobs: lite tick10 tick4
+          - name: product + coarse tick + locked pool
+            jobs: lite tick10 tick4 locked
           - name: RTOS ports (simulated kernels)
             jobs: sim
           - name: QNX (shim) + Zynq A53 (qemu)

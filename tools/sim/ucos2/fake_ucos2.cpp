@@ -22,6 +22,7 @@ namespace {
 std::recursive_mutex g_kernel;
 std::condition_variable_any g_cv;
 std::set<INT8U> g_prios;
+unsigned g_mutex_pips = 0;   // số mutex đã nhận PIP (giữ chỗ priority)
 thread_local INT8U t_prio = 0xFE;   // 0xFE = không phải task uC/OS
 thread_local char t_self;           // địa chỉ dùng làm định danh thread
 const auto g_epoch = std::chrono::steady_clock::now();
@@ -57,7 +58,7 @@ void OS_CPU_SR_Restore(OS_CPU_SR) { g_kernel.unlock(); }
 
 OS_EVENT* OSSemCreate(INT16U cnt) {
     osal::detail::HostAllocationExemption fake_kernel_internal;   // uC/OS-II thật: bảng event tĩnh
-    return new OS_EVENT{1u, cnt, nullptr};
+    return new OS_EVENT{1u, cnt, nullptr, OS_PRIO_MUTEX_CEIL_DIS};
 }
 void OSSemPend(OS_EVENT* ev, INT32U timeout, INT8U* perr) {
     assert(ev && ev->OSEventType == 1u);
@@ -91,10 +92,21 @@ OS_EVENT* OSSemDel(OS_EVENT* ev, INT8U, INT8U* perr) {
 }
 
 OS_EVENT* OSMutexCreate(INT8U prio, INT8U* perr) {
-    if (prio != OS_PRIO_MUTEX_CEIL_DIS) std::abort();   // port không được dùng PIP
+    if (prio != OS_PRIO_MUTEX_CEIL_DIS) {   // PIP: giữ chỗ priority như kernel thật (không task nào được dùng)
+        std::lock_guard<std::recursive_mutex> lk(g_kernel);
+        if (prio >= OS_LOWEST_PRIO) {
+            *perr = 42u;   // OS_ERR_PRIO_INVALID
+            return nullptr;
+        }
+        if (!g_prios.insert(prio).second) {
+            *perr = OS_ERR_PRIO_EXIST;
+            return nullptr;
+        }
+        ++g_mutex_pips;
+    }
     *perr = OS_ERR_NONE;
     osal::detail::HostAllocationExemption fake_kernel_internal;
-    return new OS_EVENT{2u, 1u, nullptr};
+    return new OS_EVENT{2u, 1u, nullptr, prio};
 }
 void OSMutexPend(OS_EVENT* ev, INT32U timeout, INT8U* perr) {
     assert(ev && ev->OSEventType == 2u);
@@ -126,6 +138,11 @@ INT8U OSMutexPost(OS_EVENT* ev) {
     return OS_ERR_NONE;
 }
 OS_EVENT* OSMutexDel(OS_EVENT* ev, INT8U, INT8U* perr) {
+    if (ev != nullptr && ev->pip != OS_PRIO_MUTEX_CEIL_DIS) {   // trả priority PIP cho kernel
+        std::lock_guard<std::recursive_mutex> lk(g_kernel);
+        g_prios.erase(ev->pip);
+        --g_mutex_pips;
+    }
     delete ev;
     *perr = OS_ERR_NONE;
     return nullptr;
@@ -163,6 +180,10 @@ void OSTimeDly(INT32U ticks) { std::this_thread::sleep_until(tick_deadline(ticks
 
 unsigned fake_ucos2_task_count(void) {
     std::lock_guard<std::recursive_mutex> lk(g_kernel);
-    return static_cast<unsigned>(g_prios.size());
+    return static_cast<unsigned>(g_prios.size()) - g_mutex_pips;
+}
+unsigned fake_ucos2_mutex_pips(void) {
+    std::lock_guard<std::recursive_mutex> lk(g_kernel);
+    return g_mutex_pips;
 }
 }

@@ -5,6 +5,10 @@
 #if defined(__linux__) || defined(__QNX__)
 #include <pthread.h>
 #include <sched.h>
+#include <unistd.h>
+#endif
+#if defined(__QNX__)
+#include <sys/neutrino.h>   // ThreadCtl(_NTO_TCTL_RUNMASK)
 #endif
 
 // EP_POSIX_REALTIME: mức 0..15 -> SCHED_FIFO EP_POSIX_RT_PRIO_BASE + mức * EP_POSIX_RT_PRIO_STEP.
@@ -92,7 +96,7 @@ std::recursive_mutex& critical_mutex() {
 
 // ----------------------------------------------------------------- Mutex
 #if defined(EP_POSIX_PTHREAD_MUTEX)
-Mutex::Mutex() {
+Mutex::Mutex(MutexKind) {   // mọi mutex POSIX đều PRIO_INHERIT
     pthread_mutexattr_t a;
     pthread_mutexattr_init(&a);
     const bool pi = pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT) == 0 && pthread_mutex_init(&h_.m, &a) == 0;
@@ -111,7 +115,7 @@ bool Mutex::try_lock(std::uint32_t timeout_ms) {
 
 void Mutex::unlock() { pthread_mutex_unlock(&h_.m); }
 #else
-Mutex::Mutex()  = default;
+Mutex::Mutex(MutexKind) {}
 Mutex::~Mutex() = default;
 
 void Mutex::lock() { h_.m.lock(); }
@@ -163,13 +167,14 @@ void Semaphore::give_from_isr() { give(); }
 Thread::~Thread() { join(); }
 
 core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
-    if (started_ || entry == nullptr) return core::Status::InvalidArg;
+    if (started_ || entry == nullptr || !cpu_mask_valid(cfg.cpu_mask)) return core::Status::InvalidArg;
     // std::thread tự quản stack, nhưng vẫn trừ vào vùng stack tĩnh như trên MCU để bản mô phỏng
     // phát hiện cùng lỗi: hết vùng stack, hoặc tạo thread không có stack sau khi khởi động xong.
     const bool pooled = cfg.stack_mem == nullptr;
     if (pooled && allocate_stack(cfg.stack_bytes) == nullptr) return core::Status::NoMemory;
-    entry_   = entry;
-    arg_     = arg;
+    entry_      = entry;
+    arg_        = arg;
+    h_.cpu_mask = cfg.cpu_mask;
     {
         detail::HostAllocationExemption host_only;   // std::thread cấp phát nội bộ – không có trên MCU
         h_.t = std::thread(&Thread::trampoline, this);
@@ -189,7 +194,7 @@ core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
     pthread_setschedparam(h_.t.native_handle(), SCHED_FIFO, &sp);
 #endif
     // Không bật EP_POSIX_REALTIME (mô phỏng/test trên host): priority chỉ được ghi nhận để hiển thị.
-    detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled});
+    detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled, cfg.cpu_mask});
     return core::Status::Ok;
 }
 
@@ -201,7 +206,28 @@ void Thread::join() {
 
 void Thread::trampoline(void* self) {
     auto* t = static_cast<Thread*>(self);
+    if (t->h_.cpu_mask != 0) {   // ghim CHÍNH thread này trước khi chạy code người dùng
+#if defined(__QNX__)
+        ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(static_cast<std::uintptr_t>(t->h_.cpu_mask)));
+#elif defined(__linux__)
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (unsigned i = 0; i < 32; ++i) {
+            if ((t->h_.cpu_mask >> i) & 1u) CPU_SET(i, &set);
+        }
+        pthread_setaffinity_np(pthread_self(), sizeof(set), &set);   // lõi ngoài cgroup cho phép: OS từ chối
+#endif
+    }
     t->entry_(t->arg_);
+}
+
+std::uint32_t cpu_count() {
+#if defined(__linux__) || defined(__QNX__)
+    const long n = sysconf(_SC_NPROCESSORS_CONF);
+    return n > 0 ? static_cast<std::uint32_t>(n) : 1u;
+#else
+    return std::thread::hardware_concurrency() > 0 ? std::thread::hardware_concurrency() : 1u;
+#endif
 }
 
 // ------------------------------------------------------------------ Time
