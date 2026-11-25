@@ -21,6 +21,13 @@
 #ifndef EP_CFG_APP_QUEUE_DEPTH
 #define EP_CFG_APP_QUEUE_DEPTH 32
 #endif
+// Làn ưu tiên của hàng đợi "app" (event do sản phẩm chọn: lỗi, cảnh báo...): vẫn qua khi hàng đợi thường đầy
+#ifndef EP_CFG_APP_PRIO_QUEUE_DEPTH
+#define EP_CFG_APP_PRIO_QUEUE_DEPTH 8
+#endif
+#ifndef EP_CFG_APP_MAX_PRIO_EVENTS
+#define EP_CFG_APP_MAX_PRIO_EVENTS 12   // System dùng 5 (lỗi cảm biến, an toàn output, shutdown)
+#endif
 #ifndef EP_CFG_MAX_PARAMS
 #define EP_CFG_MAX_PARAMS 48
 #endif
@@ -65,6 +72,8 @@ inline constexpr std::size_t kMaxEventSubscribers = EP_CFG_MAX_EVENT_SUBSCRIBERS
 inline constexpr std::size_t kEventPayloadSize    = EP_CFG_EVENT_PAYLOAD_SIZE;
 inline constexpr std::size_t kMaxModules          = EP_CFG_MAX_MODULES;
 inline constexpr std::size_t kAppQueueDepth       = EP_CFG_APP_QUEUE_DEPTH;
+inline constexpr std::size_t kAppPrioQueueDepth   = EP_CFG_APP_PRIO_QUEUE_DEPTH;
+inline constexpr std::size_t kAppMaxPrioEvents    = EP_CFG_APP_MAX_PRIO_EVENTS;
 inline constexpr std::size_t kMaxParams           = EP_CFG_MAX_PARAMS;
 inline constexpr std::size_t kMaxCommands         = EP_CFG_MAX_COMMANDS;
 inline constexpr std::size_t kCliLineMax          = EP_CFG_CLI_LINE_MAX;

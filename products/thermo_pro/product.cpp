@@ -60,6 +60,11 @@ core::Status setup_modules(app::ProductSetup& s) {
     core::Status st = s.modules.add(&temperature);
     if (core::is_ok(st)) st = s.modules.add(&alarm);
     if (core::is_ok(st)) st = s.modules.add(&stats);
+    // Sự kiện nghiệp vụ không được mất khi hàng đợi "app" quá tải
+    for (const msg::EventId id : {app::events::kSensorFault, app::events::kSensorRecovered,
+                                  app::events::kAlarmStateChanged, app::events::kAlarmAckRequest}) {
+        if (core::is_ok(st)) st = s.modules.add_priority_event(id);
+    }
     return st;
 }
 

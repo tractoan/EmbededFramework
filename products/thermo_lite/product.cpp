@@ -42,6 +42,10 @@ core::Status setup(app::ProductSetup& s) {
 
     core::Status st = s.modules.add(&temperature);
     if (core::is_ok(st)) st = s.modules.add(&alarm);
+    for (const msg::EventId id : {app::events::kSensorFault, app::events::kSensorRecovered,
+                                  app::events::kAlarmStateChanged, app::events::kAlarmAckRequest}) {
+        if (core::is_ok(st)) st = s.modules.add_priority_event(id);
+    }
     if (core::is_ok(st)) {
         st = s.links.add_channel("console", &s.console, {&console_cli}, comm::proto::kCli, osal::Priority::Normal, 3072);
     }
