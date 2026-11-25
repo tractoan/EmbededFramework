@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| Phiên bản tài liệu | 1.9 |
-| Ứng với code | `main` @ `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện cấu hình cảm biến (PR #15) + sửa nợ kỹ thuật runtime (DEF-001/002/006/007) |
-| Số test tự động | 120 test case (`tests/`) – 118 chạy trên host Linux; target QNX chạy 119; port RTOS trên kernel giả lập chạy 112 (thêm 2 test riêng QNX, không có test riêng Linux) |
+| Phiên bản tài liệu | 1.10 |
+| Ứng với code | `main` @ `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện cấu hình cảm biến (PR #15) + runtime (PR #16) + SMP: CPU affinity, pool buffer lock-free, mutex PriorityInherit |
+| Số test tự động | 123 test case (`tests/`) – 121 chạy trên host Linux; target QNX chạy 122; port RTOS trên kernel giả lập chạy 115 (thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -122,6 +122,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | SRC-23 | Rà soát nhược điểm #4: `TemperatureMonitor` không đọc I2C trên thread "app" – dùng `SensorScheduler` + `Topic` (DEF-008/009) |
 | SRC-24 | Rà soát nhược điểm cấu hình cảm biến #3–#6: đo thời gian Apply, event kết quả cấu hình chờ nhịp, tắt chia lát theo task, hủy bộ cấu hình an toàn; nhường khóa không ngủ khi không cần (DEF-011) |
 | SRC-25 | Sửa nợ kỹ thuật runtime: lịch `on_tick` trôi, không có làn ưu tiên event, spinlock MMIO, luật phân lớp chưa ép ở mức include |
+| SRC-26 | SMP & OSAL: CPU affinity (DEF-004), pool buffer không khóa toàn cục (DEF-005), chọn mutex nhận PIP trên uC/OS-II theo loại thay vì thứ tự tạo (DEF-003) |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -199,8 +200,10 @@ Macro cấu hình hiện có (mặc định): `EP_CFG_MAX_EVENT_SUBSCRIBERS` 16 
 | OSAL-008 | ms → tick làm tròn LÊN, > 0 ms ≥ 1 tick; tick → ms không qua "ms mỗi tick" nguyên; `osal::tick_ms()` = chu kỳ tick (≥ 1). Dùng chung `osal/detail/ticks.hpp` cho FreeRTOS / uC/OS-II / uC/OS-III. Sửa FreeRTOS: `pdMS_TO_TICKS` (1 ms = 0 tick ở < 1 kHz), `now_ms()` = 0 ở > 1 kHz | SRC-21, DD-11 | `platform/osal/include/osal/detail/ticks.hpp`, `ports/*/` | `osal_tick_conversion_rounds_up_and_scales` (+ 2 mutation); FreeRTOS: biên dịch R5 | `VER` |
 | OSAL-009 | Mutex POSIX (Linux/QNX): `pthread_mutex` `PTHREAD_PRIO_INHERIT` (kernel không hỗ trợ → mutex thường); `try_lock(timeout)` block thật: `pthread_mutex_clocklock(CLOCK_MONOTONIC)`, QNX `pthread_mutex_timedlock_monotonic`, dưới TSan `pthread_mutex_timedlock` | SRC-21, DD-11 | `platform/osal/ports/posix/` | `osal_mutex_priority_inheritance_under_sched_fifo` (lấy được sau 20 ms; bỏ PI → hết hạn 300 ms) | `VER` |
 | OSAL-010 | Chờ có hạn kết thúc theo thời gian ở mọi tick (sớm tối đa 1 tick); `sleep_ms(n > 0)` luôn ngủ ≥ tới tick kế tiếp | SRC-21 | `ports/*/` | `osal_timeouts_measure_time_not_attempts` (host + tick 10/4 ms) | `VER` |
-| OSAL-011 | uC/OS-II: chống đảo priority tùy chọn – `EP_UCOS2_MUTEX_PIP_COUNT` mutex đầu tiên nhận PIP (`EP_UCOS2_MUTEX_PIP_FIRST…`, kiểm tra lúc build phải `< EP_UCOS2_PRIO_TOP`); mặc định tắt | SRC-21 | `ports/ucos2/osal_ucos2.cpp` | Biên dịch với header uC/OS-II thật (Nios II BSP) khi bật | `CMP` |
+| OSAL-011 | uC/OS-II: chống đảo priority tùy chọn – `EP_UCOS2_MUTEX_PIP_COUNT` PIP (`EP_UCOS2_MUTEX_PIP_FIRST…`, kiểm tra lúc build phải `< EP_UCOS2_PRIO_TOP`) chỉ cấp cho mutex `MutexKind::PriorityInherit`; mutex Normal không tốn PIP; PIP thu hồi khi mutex bị hủy (`OS_MUTEX_DEL_EN`); hết PIP: mutex không PIP. Mặc định tắt | SRC-21, SRC-26 | `ports/ucos2/osal_ucos2.cpp` | `osal_mutex_kinds` trên `sim-ucos2-pip` (kernel giả giữ chỗ priority PIP; + 2 mutation); biên dịch với header uC/OS-II thật (Nios II) | `SIM` |
 | OSAL-012 | Port POSIX giả lập tick thô (`EP_POSIX_TICK_MS`): `now_ms()` lượng tử hóa, chờ/ngủ kết thúc ở ranh giới tick như RTOS – chạy cả bộ test như trên RTOS 100/250 Hz | SRC-21 | `ports/posix/osal_posix.cpp`, `platform/osal/CMakeLists.txt` | Cả bộ test với tick 10 ms và 4 ms | `VER` |
+| OSAL-013 | CPU affinity: `ThreadConfig::cpu_mask` (0 = mọi lõi), `osal::cpu_count()`; mask có lõi không tồn tại → `InvalidArg`, không tạo thread. Linux/QNX: thread tự ghim đầu trampoline (`pthread_setaffinity_np` / `ThreadCtl(_NTO_TCTL_RUNMASK)`) trước khi chạy entry; FreeRTOS SMP (`configUSE_CORE_AFFINITY`): `xTaskCreateStaticAffinitySet`; uC/OS-II/III lõi đơn: chỉ lõi 0; `sys tasks` in mask | SRC-26 | `osal/thread.hpp`, `ports/*/` | `osal_thread_cpu_affinity` (Linux + FreeRTOS SMP giả lập 2 lõi: mask affinity thật của thread đúng một lõi; + 3 mutation) | `VER` |
+| OSAL-014 | `osal::MutexKind {Normal, PriorityInherit}`: framework đánh dấu khóa thiết bị cảm biến và khóa I/O output là `PriorityInherit`; POSIX/FreeRTOS/uC/OS-III mọi mutex đều kế thừa priority | SRC-26 | `osal/mutex.hpp` | `osal_mutex_kinds` | `VER` |
 
 ## 7. HAL – HAL
 
@@ -251,6 +254,7 @@ Macro cấu hình hiện có (mặc định): `EP_CFG_MAX_EVENT_SUBSCRIBERS` 16 
 | MSG-005 | `Topic<T>`: giá trị mới nhất cho dữ liệu tần số cao; seqlock trên atomic (acquire/release, không fence riêng); một bên ghi, nhiều bên đọc; không bản chụp rách | SRC-13, DD-04 | `topic.hpp` | `topic_latest_value_and_stamp`, `topic_concurrent_readers_never_see_torn_values`, TSan | `VER` |
 | MSG-006 | `Topic::read()` giới hạn số lần thử, trả `Busy` thay vì quay vô hạn (tránh treo trên RTOS đơn lõi); bộ đếm không quay về 0 | SRC-13 | `topic.hpp` | Review + mutation (VER-009) | `VER` |
 | MSG-007 | EventBus không gọi được từ ISR; ISR dùng `utils::RingBuffer` rồi thread phát event | SRC-01 | Quy ước | – | `RULE` |
+| MSG-008 | Pool block của `Buffer` lock-free: stack chỉ số với đầu là atomic 32 bit {tag 16 bit chống ABA, chỉ số}, liên kết trong mảng riêng (không đọc vào block đã bị lấy); thống kê atomic; ≤ 65534 block/pool. CPU không có atomic 32 bit lock-free (Nios II): vùng găng như trước (`EP_BLOCKPOOL_LOCKED` ép nhánh này để kiểm thử) | SRC-26 | `messaging/src/buffer.cpp`, `buffer_allocators.hpp` | `buffer_pool_lock_free_concurrent_take_give` (4 thread × 20000, TSan, cả nhánh vùng găng; + 2 mutation) | `VER` |
 
 Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamChanged` (+1), `kSensorFault` (+2),
 `kSensorRecovered` (+3), `kOutputSafe` (+4), `kOutputResumed` (+5), `kParamsLoaded` (+6) · `app::events::kTemperature` (+1),
@@ -383,7 +387,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | VER-001 | Unit test không phụ thuộc ngoài (`tests/test_framework.hpp`), chạy theo từng target (host, qemu-aarch64, QNX-shim); pool stack trả về mốc giữa các test | Mọi lớp | `VER` |
 | VER-002 | Sanitizer: ASan + UBSan, ThreadSanitizer (0 cảnh báo là điều kiện merge) | Mọi lớp | `VER` |
 | VER-003 | Build và test lại **từ `git archive HEAD`** trước khi push/merge (không dùng cây làm việc) | Mọi PR | `VER` |
-| VER-004 | Ma trận target: `tools/ci/verify.sh` – host `-Werror`, ASan/UBSan, TSan, thermo_lite, tick 10/4 ms, đảo priority (`rt`), port RTOS trên kernel giả lập (`sim-*`), QNX-shim, A53 (qemu), R5 (link đủ), Nios II (biên dịch, chạy trên host). CI (`.github/workflows/ci.yml`) chạy cho mỗi push/PR với `STRICT=1` | Mọi PR | `VER` |
+| VER-004 | Ma trận target: `tools/ci/verify.sh` – host `-Werror`, ASan/UBSan, TSan, thermo_lite, tick 10/4 ms, pool vùng găng (`locked`), đảo priority (`rt`), port RTOS trên kernel giả lập (`sim-*`, gồm FreeRTOS SMP 2 lõi và uC/OS-II có PIP), QNX-shim, A53 (qemu), R5 (link đủ), Nios II (biên dịch, chạy trên host). CI (`.github/workflows/ci.yml`) chạy cho mỗi push/PR với `STRICT=1` | Mọi PR | `VER` |
 | VER-005 | Kernel FreeRTOS / uC/OS-II / uC/OS-III giả lập trên pthread (`tools/sim/{freertos,ucos2,ucos3}`), tick cấu hình được (`EP_SIM_TICK_HZ`, chờ kết thúc ở ranh giới tick): toàn bộ test chạy trên chính port OSAL RTOS. Đưa lại công thức cũ `pdMS_TO_TICKS` vào port FreeRTOS → test hỏng ở 100/250 Hz; `now_ms` cũ hỏng ở 2 kHz (30 check), tương đương ở 100/250 Hz, không phát hiện ở 300 Hz (lệch 10 %: unit test đổi tick bắt) | OSAL-002, OSAL-008 | `SIM` |
 | VER-006 | Lớp giả lập QNX (`tools/sim/qnx`): `devctl` với TMP102 giả, `mmap_device_memory` trả vùng nhớ dùng chung theo địa chỉ vật lý, luồng lấy mẫu cạnh thanh ghi; header `hw/i2c.h` thật | HAL-007, TGT-005 | `SIM` |
 | VER-007 | Kiểm thử chéo giao thức bằng client độc lập: Modbus master qua pty, trạm mặt đất MAVLink tối giản (thư viện chuẩn, đối chiếu định dạng với pymavlink) | COMM-004/005 | `VER` |
@@ -401,9 +405,9 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 |---|---|---|---|---|
 | DEF-001 | ~~Spinlock đọc-sửa-ghi của GPIO MMIO quay không nhường CPU~~ – đã sửa: POSIX dùng mutex pthread `PRIO_INHERIT`; bare-metal giữ spinlock (vùng găng vài lệnh; lõi đơn có ngắt dùng chung bank: thay bằng tắt ngắt). Chưa có test đảo priority riêng cho khóa này (khóa nằm trong `modify()`) | HAL-006 | – | `VER` |
 | DEF-002 | ~~Lịch `on_tick` của `ModuleManager` là `now + period` → chu kỳ trôi~~ – đã sửa (APP-003) | APP-003 | – | `VER` |
-| DEF-003 | ~~POSIX không có priority inheritance~~ (đã sửa: OSAL-009). Còn lại: uC/OS-II mặc định tạo mutex `OS_PRIO_MUTEX_CEIL_DIS` (không chống đảo priority); PIP tùy chọn (OSAL-011) chỉ đủ cho N mutex tạo đầu tiên và chưa chạy trên kernel thật | PRIO-002 (uC/OS-II) | Bật `EP_UCOS2_MUTEX_PIP_COUNT` cho sản phẩm; chọn mutex nào được PIP theo tên thay vì thứ tự tạo | `DEF` |
-| DEF-004 | `ThreadConfig` không có CPU affinity | Tính tất định trên SMP | Thêm `core_affinity`, mỗi port ánh xạ (`pthread_setaffinity_np`, `ThreadCtl`, `vTaskCoreAffinitySet`, `k_thread_cpu_pin`) | `DEF` |
-| DEF-005 | `PoolAllocator` dùng `CriticalSection` toàn cục (FreeRTOS SMP: khóa kernel mọi lõi) | MSG-004, hiệu năng SMP | Khóa theo pool hoặc free-list lock-free | `DEF` |
+| DEF-003 | ~~POSIX không có priority inheritance~~ (OSAL-009); ~~uC/OS-II PIP theo thứ tự tạo~~ (OSAL-011: theo `MutexKind`, có thu hồi). Còn lại: uC/OS-II mặc định tắt PIP (cần chừa dải priority – sản phẩm bật `EP_UCOS2_MUTEX_PIP_COUNT`); chưa chạy trên kernel thật | PRIO-002 (uC/OS-II) | Bật cho sản phẩm uC/OS-II | `DEF` |
+| DEF-004 | ~~`ThreadConfig` không có CPU affinity~~ – đã sửa (OSAL-013) | – | – | `VER` |
+| DEF-005 | ~~`PoolAllocator` dùng `CriticalSection` toàn cục~~ – đã sửa: free-list lock-free (MSG-008); CPU không có atomic lock-free vẫn dùng vùng găng (lõi đơn) | MSG-004 | – | `VER` |
 | DEF-006 | ~~Luật "device không tạo thread" chưa được build ép buộc~~ – đã sửa (ARCH-005, ARCH-011) | ARCH-005 | – | `VER` |
 | DEF-007 | ~~Hàng đợi event của ModuleManager không có làn ưu tiên~~ – đã sửa (APP-008). Còn lại: làn ưu tiên cũng có giới hạn (đầy thì mất, có đếm) | APP-002 | – | `VER` |
 | DEF-008 | ~~`TemperatureMonitor::on_tick` đọc I2C (chặn) trên thread "app"~~ – đã sửa: đọc trên thread nhóm cảm biến (PROD-003, SNS-024) | APP-002 | – | `VER` |
@@ -491,4 +495,5 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#13](https://github.com/tractoan/EmbededFramework/pull/13) | Giả lập & CI trong repo: kernel FreeRTOS/uC/OS-II/III giả lập có tick, lớp giả lập QNX, shim Nios II, stub BSP R5; `tools/ci/verify.sh`, `fetch_deps.sh`; GitHub Actions; R5 link đủ (đính chính TGT-004) | SRC-22, DD-12, OSAL-002, TGT-004, VER-004…006/012/014, DEF-012 |
 | [#14](https://github.com/tractoan/EmbededFramework/pull/14) | Cảm biến nhiệt qua `SensorScheduler`: `TemperatureMonitor` không đọc phần cứng, `notify_samples`, `app::temperature_source()`, cả hai sản phẩm | SRC-23, SNS-024, PROD-001…003, DEF-008/009 |
 | [#15](https://github.com/tractoan/EmbededFramework/pull/15) | Hoàn thiện cấu hình cảm biến: event kết quả + thời gian Apply, tắt chia lát, hủy an toàn, nhường khóa yield-trước | SRC-24, SNS-025…027, DEF-011 |
-| (PR này) | Runtime: tick không trôi + overrun, làn ưu tiên event, mutex PI cho GPIO MMIO, kiểm tra phân lớp ở mức include | SRC-25, ARCH-005/011, APP-003/008, DEF-001/002/006/007 |
+| [#16](https://github.com/tractoan/EmbededFramework/pull/16) | Runtime: tick không trôi + overrun, làn ưu tiên event, mutex PI cho GPIO MMIO, kiểm tra phân lớp ở mức include | SRC-25, ARCH-005/011, APP-003/008, DEF-001/002/006/007 |
+| (PR này) | SMP & OSAL: CPU affinity mọi port, pool buffer lock-free, `MutexKind` + PIP uC/OS-II theo loại có thu hồi; kernel giả: FreeRTOS SMP, uC/OS-II PIP | SRC-26, OSAL-011/013/014, MSG-008, DEF-003/004/005 |

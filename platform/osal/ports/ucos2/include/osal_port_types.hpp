@@ -8,6 +8,7 @@ namespace osal::port {
 
 struct MutexHandle {
     OS_EVENT* event;   // OSMutexCreate (không ceiling) hoặc semaphore nhị phân – xem osal_ucos2.cpp
+    INT8U pip;         // PIP đang giữ (0xFF = không) – trả về pool khi hủy
 };
 
 struct SemaphoreHandle {

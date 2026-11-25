@@ -191,7 +191,7 @@ private:
     void sampling_lock();
     void sampling_unlock();
     void after_sampling();
-    osal::Mutex dev_mtx_;
+    osal::Mutex dev_mtx_{osal::MutexKind::PriorityInherit};   // configure() priority cao chờ luồng lấy mẫu
     std::atomic<std::uint32_t> config_waiting_{0};
     std::atomic<bool> sampler_waiting_{false};
     std::atomic<std::uint32_t> period_;

@@ -1,3 +1,7 @@
+#include <new>
+#include <cstdio>
+#include <atomic>
+#include <thread>
 // Payload lớn: Buffer đếm tham chiếu + các allocator, và vòng đời qua EventBus / Queue / ModuleManager.
 #include <cstring>
 
@@ -159,4 +163,50 @@ TEST(buffer_lifecycle_through_module_manager) {
     CHECK_EQ(r1.bytes, 900u);
     CHECK_EQ(r2.bytes, 900u);
     CHECK_EQ(blocks.stats().used, 0u);   // xử lý xong -> toàn bộ trả về pool
+}
+
+// Free-list lock-free: nhiều thread lấy/trả block liên tục – không bao giờ hai thread giữ CÙNG một block,
+// không mất block (cuối cùng used = 0, lấy lại được đủ Count block).
+TEST(buffer_pool_lock_free_concurrent_take_give) {
+    msg::StaticBlockPool<64, 8> blocks;
+    msg::PoolAllocator pool({&blocks});
+    std::printf("    block pool lock-free: %s\n", msg::BlockPool::kLockFree ? "yes" : "no (critical section)");
+    std::atomic<int> collisions{0}, got{0};
+    auto worker = [&](int id) {
+        for (int i = 0; i < 20000; ++i) {
+            std::size_t cap = 0;
+            auto* b = static_cast<std::atomic<int>*>(pool.allocate(32, cap));
+            if (b == nullptr) continue;   // pool tạm hết (8 block, 4 thread)
+            got.fetch_add(1);
+            int expected = 0;
+            if (!b->compare_exchange_strong(expected, id)) collisions.fetch_add(1);   // block đang có chủ
+            if (b->load() != id) collisions.fetch_add(1);
+            b->store(0);
+            pool.release(b);
+        }
+    };
+    {   // dùng block như std::atomic<int> (dấu chủ sở hữu): khởi tạo cả 8 block một lần
+        void* held[8] = {};
+        for (auto& h : held) {
+            std::size_t cap = 0;
+            h = pool.allocate(32, cap);
+            new (h) std::atomic<int>(0);
+        }
+        for (auto* h : held) pool.release(h);
+    }
+    std::thread t1(worker, 1), t2(worker, 2), t3(worker, 3), t4(worker, 4);
+    t1.join();
+    t2.join();
+    t3.join();
+    t4.join();
+    std::printf("    4 threads x 20000 take/give: %d blocks taken, %d collisions\n", got.load(), collisions.load());
+    CHECK_EQ(collisions.load(), 0);
+    CHECK(got.load() > 10000);
+    CHECK_EQ(blocks.stats().used, 0u);
+    void* all[8] = {};
+    std::size_t cap = 0;
+    for (auto& a : all) a = pool.allocate(32, cap);
+    CHECK(all[7] != nullptr);              // không mất block nào
+    CHECK(pool.allocate(32, cap) == nullptr);
+    for (auto* a : all) pool.release(a);
 }

@@ -193,8 +193,12 @@ int System::SysCli::on_command(int argc, char** argv, svc::CommandReply& out) {
     if (std::strcmp(sub, "tasks") == 0) {
         osal::ThreadInfo t{};
         for (std::size_t i = 0; osal::thread_info(i, t); ++i) {
-            out.print("  %-10s prio=%2u stack=%5lu B %s\r\n", t.name, static_cast<unsigned>(t.priority.level()),
+            out.print("  %-10s prio=%2u stack=%5lu B %-6s", t.name, static_cast<unsigned>(t.priority.level()),
                       static_cast<unsigned long>(t.stack_bytes), t.pooled_stack ? "(pool)" : "");
+            if (t.cpu_mask != 0) {
+                out.print(" cpu=0x%lx", static_cast<unsigned long>(t.cpu_mask));
+            }
+            out.print("\r\n");
         }
         const osal::StackPoolStats sp = osal::stack_pool_stats();
         out.print("stack pool: %lu/%lu B used, %lu failures\r\nheap: %s, %lu violations\r\n",

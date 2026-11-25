@@ -505,6 +505,21 @@ vùng RAM riêng). Mỗi port ánh xạ tuyến tính 16 mức sang priority nat
 | uC/OS-III | `EP_UCOS3_PRIO_TOP` (4) … +1 mỗi mức; nhiều task cùng mức chạy round-robin | kiểm tra lúc build so với `OS_CFG_PRIO_MAX` |
 | POSIX (Linux, QNX) | Mutex là `pthread_mutex` **`PTHREAD_PRIO_INHERIT`** (chờ có hạn: `pthread_mutex_clocklock` / QNX `pthread_mutex_timedlock_monotonic`). Priority mặc định bỏ qua (chỉ ghi nhận để hiển thị). Với `EP_POSIX_REALTIME=1` (target `zynqmp_a53_linux`, `qnx`): `SCHED_FIFO` 85 … 10 (`EP_POSIX_RT_PRIO_BASE + EP_POSIX_RT_PRIO_STEP·mức`, mặc định 10 + 5·mức); thiếu quyền thì giữ chính sách mặc định và target in cảnh báo | Linux: `CAP_SYS_NICE` hoặc root. QNX: priority > 63 cần `PROCMGR_AID_PRIORITY` (root). Target gọi thêm `mlockall` |
 
+#### Đa lõi (SMP)
+
+- `ThreadConfig::cpu_mask`: bit i = lõi i, 0 = mọi lõi. Linux/QNX: thread tự ghim trước khi chạy code người dùng;
+  FreeRTOS SMP (`configNUMBER_OF_CORES > 1`, `configUSE_CORE_AFFINITY`): `xTaskCreateStaticAffinitySet`; uC/OS
+  lõi đơn: chỉ lõi 0. Mask có lõi không tồn tại → `start()` trả `InvalidArg`.
+
+  ```cpp
+  s.sensors.add(&fast, {"snsr_imu", osal::Priority::Realtime, 2048, nullptr, 1u << 1});   // IMU trên lõi 1
+  ```
+- Pool `msg::Buffer` **lock-free** (không khóa kernel, không tắt ngắt trên mọi lõi): CPU không có atomic 32 bit
+  lock-free (Nios II) dùng vùng găng như trước.
+- `osal::MutexKind::PriorityInherit` đánh dấu mutex mà thread priority cao có thể phải chờ (framework: khóa thiết
+  bị cảm biến, khóa I/O output). Chỉ uC/OS-II phân biệt (PIP là tài nguyên hiếm); các port khác mọi mutex đều
+  kế thừa priority.
+
 #### Chống đảo priority và thời gian chờ theo tick
 
 - **Chờ khóa là chờ THẬT trên mutex** (`Mutex::try_lock(timeout)`), không "thử + ngủ": thread priority cao đang
@@ -513,8 +528,9 @@ vùng RAM riêng). Mỗi port ánh xạ tuyến tính 16 mức sang priority nat
   Đo trên Linux `SCHED_FIFO`, một CPU, thread trung bình quay 400 ms: bên priority cao lấy được khóa sau 20 ms
   (đúng phần việc còn lại của bên giữ khóa); cách cũ "thử + ngủ": không lấy được trong 300 ms.
 - Priority inheritance theo port: FreeRTOS, uC/OS-III, POSIX (Linux/QNX) – có sẵn. **uC/OS-II**: mutex chỉ chống
-  đảo priority khi có PIP riêng; bật bằng `EP_UCOS2_MUTEX_PIP_COUNT=N` (N mutex tạo đầu tiên nhận PIP
-  `EP_UCOS2_MUTEX_PIP_FIRST…`, phải cao hơn mọi task: `< EP_UCOS2_PRIO_TOP` – tăng `EP_UCOS2_PRIO_TOP` để có chỗ).
+  đảo priority khi có PIP riêng; bật bằng `EP_UCOS2_MUTEX_PIP_COUNT=N` (N PIP
+  `EP_UCOS2_MUTEX_PIP_FIRST…`, phải cao hơn mọi task: `< EP_UCOS2_PRIO_TOP` – tăng `EP_UCOS2_PRIO_TOP` để có chỗ)
+  – chỉ cấp cho mutex `MutexKind::PriorityInherit`, thu hồi khi mutex bị hủy.
   Mặc định tắt (N = 0): giữ cấu hình priority hiện có.
 - **ms → tick làm tròn LÊN, tối thiểu 1 tick** ở mọi port (`osal/detail/ticks.hpp`). Trước đây FreeRTOS dùng
   `pdMS_TO_TICKS` (làm tròn xuống): `sleep_ms(1)` = 0 tick ở tick < 1000 Hz, `now_ms()` = 0 ở tick > 1 kHz.

@@ -55,7 +55,7 @@ CPU_CHAR* name_of(const char* n) { return reinterpret_cast<CPU_CHAR*>(const_cast
 }  // namespace
 
 // ----------------------------------------------------------------- Mutex
-Mutex::Mutex() {
+Mutex::Mutex(MutexKind) {
     OS_ERR err = OS_ERR_NONE;
     OSMutexCreate(&h_.mutex, name_of("osal_mutex"), &err);
 }
@@ -115,7 +115,7 @@ void Semaphore::give_from_isr() { give(); }   // OSSemPost gọi được từ I
 Thread::~Thread() { join(); }
 
 core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
-    if (started_ || entry == nullptr) return core::Status::InvalidArg;
+    if (started_ || entry == nullptr || !cpu_mask_valid(cfg.cpu_mask)) return core::Status::InvalidArg;
     const std::size_t n = cfg.stack_bytes / sizeof(CPU_STK);
     if (n < 64u) return core::Status::InvalidArg;
     const bool pooled = cfg.stack_mem == nullptr;
@@ -139,7 +139,7 @@ core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
         return core::Status::Error;
     }
     started_ = true;
-    detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled});
+    detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled, cfg.cpu_mask});
     return core::Status::Ok;
 }
 
@@ -199,6 +199,9 @@ void yield() {
     OSTimeDly(1u, OS_OPT_TIME_DLY, &err);
 #endif
 }
+
+// uC/OS-II/III: lõi đơn – mask chỉ được chứa lõi 0
+std::uint32_t cpu_count() { return 1u; }
 
 // ------------------------------------------------------- CriticalSection
 CriticalSection::CriticalSection() { state_.sr = CPU_SR_Save(); }

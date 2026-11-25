@@ -9,8 +9,9 @@
 #   tsan            ThreadSanitizer (0 cảnh báo)
 #   lite            sản phẩm thermo_lite
 #   tick10 tick4    port POSIX giả lập tick RTOS 10 ms / 4 ms (EP_POSIX_TICK_MS)
+#   locked          pool buffer dùng vùng găng (EP_BLOCKPOOL_LOCKED) – nhánh của CPU không có atomic lock-free
 #   rt              test đảo priority thật (SCHED_FIFO, cần root: chạy qua sudo nếu có)
-#   sim-freertos sim-freertos-100 sim-ucos2 sim-ucos2-100 sim-ucos3 sim-ucos3-250
+#   sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250
 #                   port OSAL RTOS chạy trên kernel giả lập (tools/sim), tick 1000 / 100 / 250 Hz
 #   qnx             port QNX trên lớp giả lập QNX (tools/sim/qnx)
 #   a53             Zynq UltraScale+ APU (aarch64 Linux) – cần aarch64-linux-gnu-g++ + qemu-aarch64
@@ -91,6 +92,8 @@ job_asan() { test_job asan "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-
 job_lite() { test_job lite -DEP_PRODUCT=thermo_lite "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
 job_tick10() { test_job tick10 -DEP_POSIX_TICK_MS=10 "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
 job_tick4() { test_job tick4 -DEP_POSIX_TICK_MS=4 "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
+# Pool buffer dùng vùng găng thay cho free-list lock-free (nhánh của CPU không có atomic 32 bit lock-free)
+job_locked() { test_job locked "-DCMAKE_CXX_FLAGS=-DEP_BLOCKPOOL_LOCKED=1 -Wall -Wextra -Werror"; }
 
 job_tsan() {
     local d=$BUILD_ROOT/tsan
@@ -130,8 +133,15 @@ sim_job() {   # sim_job <job> <os> [tick_hz]
 }
 job_sim-freertos() { sim_job sim-freertos freertos; }
 job_sim-freertos-100() { sim_job sim-freertos-100 freertos 100; }
+# FreeRTOS SMP (configUSE_CORE_AFFINITY): nhánh xTaskCreateStaticAffinitySet của port, 2 lõi
+job_sim-freertos-smp() { test_job sim-freertos-smp -DEP_TARGET=sim_freertos -DEP_SIM_CORES=2 "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
 job_sim-ucos2() { sim_job sim-ucos2 ucos2; }
 job_sim-ucos2-100() { sim_job sim-ucos2-100 ucos2 100; }
+# uC/OS-II có PIP: chỉ mutex PriorityInherit (khóa thiết bị cảm biến, khóa I/O output) nhận priority riêng
+job_sim-ucos2-pip() {
+    test_job sim-ucos2-pip -DEP_TARGET=sim_ucos2 \
+        "-DCMAKE_CXX_FLAGS=-DEP_UCOS2_MUTEX_PIP_COUNT=10u -DEP_UCOS2_PRIO_TOP=14u -Wall -Wextra -Werror"
+}
 job_sim-ucos3() { sim_job sim-ucos3 ucos3; }
 job_sim-ucos3-250() { sim_job sim-ucos3-250 ucos3 250; }
 
@@ -238,12 +248,12 @@ job_nios-run() {
     fi
 }
 
-CI_JOBS="host asan tsan lite tick10 tick4 rt sim-freertos sim-freertos-100 sim-ucos2 sim-ucos2-100 sim-ucos3 sim-ucos3-250 qnx a53"
+CI_JOBS="host asan tsan lite tick10 tick4 locked rt sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250 qnx a53"
 expand() {
     for a in "$@"; do
         case $a in
             quick) echo host asan tsan ;;
-            sim) echo sim-freertos sim-freertos-100 sim-ucos2 sim-ucos2-100 sim-ucos3 sim-ucos3-250 ;;
+            sim) echo sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250 ;;
             ci) echo $CI_JOBS ;;
             all) echo $CI_JOBS r5 nios-opencores nios-avalon nios-run ;;
             *) echo "$a" ;;

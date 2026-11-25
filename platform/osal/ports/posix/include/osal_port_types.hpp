@@ -33,6 +33,7 @@ struct SemaphoreHandle {
 
 struct ThreadHandle {
     std::thread t;
+    std::uint32_t cpu_mask = 0;   // thread tự ghim trong trampoline, trước khi chạy entry
 };
 
 struct CriticalState {};   // dùng một recursive mutex toàn cục

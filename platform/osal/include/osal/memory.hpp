@@ -49,6 +49,7 @@ struct ThreadInfo {
     Priority priority;
     std::size_t stack_bytes;
     bool pooled_stack;   // stack lấy từ vùng stack tĩnh dùng chung
+    std::uint32_t cpu_mask = 0;   // 0 = mọi lõi
 };
 
 std::size_t thread_count();

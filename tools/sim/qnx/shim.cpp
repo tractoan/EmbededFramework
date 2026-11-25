@@ -97,3 +97,17 @@ __attribute__((destructor)) static void report() {
 extern "C" int pthread_mutex_timedlock_monotonic(pthread_mutex_t* m, const struct timespec* abstime) {
     return pthread_mutex_clocklock(m, CLOCK_MONOTONIC, abstime);
 }
+
+// QNX: ThreadCtl(_NTO_TCTL_RUNMASK, mask) – mask lõi của thread gọi. Giả lập bằng sched_setaffinity (Linux).
+#include <sched.h>
+#include <sys/neutrino.h>
+extern "C" int ThreadCtl(int cmd, void* data) {
+    if (cmd != _NTO_TCTL_RUNMASK) return -1;
+    const auto mask = static_cast<unsigned>(reinterpret_cast<uintptr_t>(data));
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (unsigned i = 0; i < 32; ++i) {
+        if ((mask >> i) & 1u) CPU_SET(i, &set);
+    }
+    return sched_setaffinity(0, sizeof(set), &set);
+}

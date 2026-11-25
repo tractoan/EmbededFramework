@@ -15,10 +15,10 @@
 //   - Mọi object OSAL phải được tạo SAU OSInit() (target::init gọi OSInit đầu tiên).
 //   - Chống đảo priority: mutex uC/OS-II chỉ nâng priority người giữ khóa lên một PIP (priority riêng, cao hơn
 //     MỌI task dùng mutex đó, mỗi mutex một PIP). Mặc định OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS): KHÔNG chống
-//     đảo priority. Bật bằng EP_UCOS2_MUTEX_PIP_COUNT = N: N mutex tạo ĐẦU TIÊN nhận PIP
-//     EP_UCOS2_MUTEX_PIP_FIRST .. FIRST+N-1, phải nằm trên dải task (< EP_UCOS2_PRIO_TOP); mutex sau đó: không
-//     PIP. Tăng EP_UCOS2_PRIO_TOP để có chỗ (0..3 Micrium khuyến nghị để dành). PIP không được thu hồi khi
-//     mutex bị hủy (object OSAL sống suốt chương trình).
+//     đảo priority. Bật bằng EP_UCOS2_MUTEX_PIP_COUNT = N: N mutex osal::MutexKind::PriorityInherit tạo đầu tiên
+//     (khóa thiết bị cảm biến, khóa I/O output...) nhận PIP EP_UCOS2_MUTEX_PIP_FIRST .. FIRST+N-1, phải nằm trên
+//     dải task (< EP_UCOS2_PRIO_TOP); mutex Normal không tốn PIP; hết PIP: không PIP. Tăng EP_UCOS2_PRIO_TOP để có chỗ (0..3 Micrium khuyến nghị để dành). PIP được thu hồi khi mutex bị
+//     hủy (cần OS_MUTEX_DEL_EN).
 #include <cstdint>
 
 #include "osal/detail/ticks.hpp"
@@ -66,6 +66,26 @@ INT32U to_ticks(std::uint32_t ms) {
     return static_cast<INT32U>(t);
 }
 
+#if EP_UCOS2_USE_MUTEX && EP_UCOS2_MUTEX_PIP_COUNT > 0u
+// Pool PIP: bit i = PIP (EP_UCOS2_MUTEX_PIP_FIRST + i) đang dùng. Thu hồi khi mutex bị hủy (cần OS_MUTEX_DEL_EN).
+std::uint8_t g_pip_used[(EP_UCOS2_MUTEX_PIP_COUNT + 7u) / 8u] = {};
+INT8U pip_take() {
+    CriticalSection cs;
+    for (unsigned i = 0; i < EP_UCOS2_MUTEX_PIP_COUNT; ++i) {
+        if ((g_pip_used[i / 8u] & (1u << (i % 8u))) == 0u) {
+            g_pip_used[i / 8u] = static_cast<std::uint8_t>(g_pip_used[i / 8u] | (1u << (i % 8u)));
+            return static_cast<INT8U>(EP_UCOS2_MUTEX_PIP_FIRST + i);
+        }
+    }
+    return 0xFFu;
+}
+void pip_give(INT8U pip) {
+    const unsigned i = static_cast<unsigned>(pip - EP_UCOS2_MUTEX_PIP_FIRST);
+    CriticalSection cs;
+    g_pip_used[i / 8u] = static_cast<std::uint8_t>(g_pip_used[i / 8u] & ~(1u << (i % 8u)));
+}
+#endif
+
 INT32U pend_ticks(std::uint32_t timeout_ms) { return timeout_ms == kWaitForever ? 0u : to_ticks(timeout_ms); }
 
 bool sem_take(OS_EVENT* ev, std::uint32_t timeout_ms) {
@@ -83,24 +103,30 @@ INT8U band_base(Priority p) {
 }  // namespace
 
 // ----------------------------------------------------------------- Mutex
-Mutex::Mutex() {
+Mutex::Mutex(MutexKind kind) {
 #if EP_UCOS2_USE_MUTEX
     INT8U err = OS_ERR_NONE;
     h_.event  = nullptr;
+    h_.pip    = 0xFFu;
 #if EP_UCOS2_MUTEX_PIP_COUNT > 0u
-    static INT8U next_pip = 0u;   // số PIP đã cấp
-    INT8U pip             = 0xFFu;
-    {
-        CriticalSection cs;
-        if (next_pip < EP_UCOS2_MUTEX_PIP_COUNT) pip = static_cast<INT8U>(EP_UCOS2_MUTEX_PIP_FIRST + next_pip++);
-    }
+    INT8U pip = 0xFFu;
+    if (kind == MutexKind::PriorityInherit) pip = pip_take();   // chỉ mutex được đánh dấu tốn PIP
     if (pip != 0xFFu) {
         h_.event = OSMutexCreate(pip, &err);
-        if (err != OS_ERR_NONE) h_.event = nullptr;   // PIP đang bị task chiếm -> mutex không PIP
+        if (err == OS_ERR_NONE) {
+            h_.pip = pip;
+        } else {
+            h_.event = nullptr;   // PIP đang bị task chiếm -> mutex không PIP
+            pip_give(pip);
+        }
     }
 #endif
     if (h_.event == nullptr) h_.event = OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS, &err);
+#if EP_UCOS2_MUTEX_PIP_COUNT == 0u
+    (void)kind;
+#endif
 #else
+    (void)kind;
     h_.event = OSSemCreate(1u);
 #endif
 }
@@ -109,6 +135,9 @@ Mutex::~Mutex() {
     INT8U err = OS_ERR_NONE;
 #if EP_UCOS2_USE_MUTEX && OS_MUTEX_DEL_EN > 0u
     if (h_.event != nullptr) OSMutexDel(h_.event, OS_DEL_ALWAYS, &err);
+#if EP_UCOS2_MUTEX_PIP_COUNT > 0u
+    if (h_.pip != 0xFFu && err == OS_ERR_NONE) pip_give(h_.pip);   // kernel đã nhả priority -> dùng lại được
+#endif
 #elif !EP_UCOS2_USE_MUTEX && OS_SEM_DEL_EN > 0u
     if (h_.event != nullptr) OSSemDel(h_.event, OS_DEL_ALWAYS, &err);
 #endif
@@ -163,7 +192,7 @@ void Semaphore::give_from_isr() { give(); }   // OSSemPost gọi được từ I
 Thread::~Thread() { join(); }
 
 core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
-    if (started_ || entry == nullptr) return core::Status::InvalidArg;
+    if (started_ || entry == nullptr || !cpu_mask_valid(cfg.cpu_mask)) return core::Status::InvalidArg;
     const std::size_t n = cfg.stack_bytes / sizeof(OS_STK);
     if (n < 64u) return core::Status::InvalidArg;
     const bool pooled = cfg.stack_mem == nullptr;
@@ -190,7 +219,7 @@ core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
         if (err == OS_ERR_NONE) {
             h_.prio  = p;
             started_ = true;
-            detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled});
+            detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled, cfg.cpu_mask});
 #if OS_TASK_NAME_EN > 0u
             INT8U name_err = OS_ERR_NONE;
             OSTaskNameSet(p, reinterpret_cast<INT8U*>(const_cast<char*>(cfg.name ? cfg.name : "ep")), &name_err);
@@ -256,6 +285,9 @@ void sleep_ms(std::uint32_t ms) {
 
 // uC/OS-II không có task cùng priority nên không có "yield" thực sự: nhường CPU 1 tick.
 void yield() { OSTimeDly(1u); }
+
+// uC/OS-II/III: lõi đơn – mask chỉ được chứa lõi 0
+std::uint32_t cpu_count() { return 1u; }
 
 // ------------------------------------------------------- CriticalSection
 // Dùng macro chuẩn OS_ENTER_CRITICAL/OS_EXIT_CRITICAL (method 3: biến cục bộ `cpu_sr`) – có ở MỌI port

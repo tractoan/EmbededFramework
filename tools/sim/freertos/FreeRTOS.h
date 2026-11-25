@@ -17,6 +17,14 @@ typedef uint32_t TickType_t;
 typedef uint32_t StackType_t;
 
 #define configTICK_RATE_HZ ((TickType_t)EP_SIM_TICK_HZ)
+/* FreeRTOS SMP (V11): -DEP_SIM_CORES=N (N > 1) bật configNUMBER_OF_CORES + configUSE_CORE_AFFINITY;
+ * xTaskCreateStaticAffinitySet ghim thread giả lập vào các lõi thật của host. */
+#if defined(EP_SIM_CORES) && (EP_SIM_CORES > 1)
+#define configNUMBER_OF_CORES EP_SIM_CORES
+#define configUSE_CORE_AFFINITY 1
+#define tskNO_AFFINITY ((UBaseType_t)-1)
+#define EP_SIM_FREERTOS_SMP 1
+#endif
 #define configMAX_PRIORITIES 32u
 #define configSUPPORT_STATIC_ALLOCATION 1
 #define configSUPPORT_DYNAMIC_ALLOCATION 0

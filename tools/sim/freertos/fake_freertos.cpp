@@ -5,6 +5,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
+#if defined(EP_SIM_FREERTOS_SMP)
+#include <pthread.h>
+#include <sched.h>
+#endif
 #include <thread>
 
 #include "FreeRTOS.h"
@@ -79,6 +83,27 @@ TaskHandle_t xTaskCreateStatic(TaskFunction_t fn, const char*, configSTACK_DEPTH
     std::thread([fn, arg] { fn(arg); }).detach();
     return tcb;
 }
+
+#if defined(EP_SIM_FREERTOS_SMP)
+TaskHandle_t xTaskCreateStaticAffinitySet(TaskFunction_t fn, const char*, configSTACK_DEPTH_TYPE, void* arg,
+                                          UBaseType_t, StackType_t* stack, StaticTask_t* tcb, UBaseType_t mask) {
+    if (fn == nullptr || stack == nullptr || tcb == nullptr) return nullptr;
+    osal::detail::HostAllocationExemption fake_kernel_internal;
+    tcb->created = 1;
+    std::thread([fn, arg, mask] {
+        if (mask != tskNO_AFFINITY) {   // lõi i của "MCU" = CPU i của host
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            for (unsigned i = 0; i < 32; ++i) {
+                if ((mask >> i) & 1u) CPU_SET(i, &set);
+            }
+            pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+        }
+        fn(arg);
+    }).detach();
+    return tcb;
+}
+#endif
 
 // vTaskDelete(NULL) ở cuối trampoline: thread giả kết thúc khi hàm task trả về.
 void vTaskDelete(TaskHandle_t) {}

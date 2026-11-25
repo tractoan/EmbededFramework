@@ -80,13 +80,11 @@ void Buffer::reset() {
 
 // =============================================================== BlockPool
 void BlockPool::format() {
-    free_ = nullptr;
-    for (std::size_t i = count_; i-- > 0;) {
-        auto* node = reinterpret_cast<FreeNode*>(storage_ + i * block_size_);
-        node->next = free_;
-        free_      = node;
+    for (std::size_t i = 0; i < count_; ++i) {
+        links_[i].store(i + 1 < count_ ? static_cast<std::uint16_t>(i + 1) : kNil, std::memory_order_relaxed);
     }
-    used_ = 0;
+    head_.store(0u, std::memory_order_release);   // tag 0, đầu = block 0
+    used_.store(0);
 }
 
 bool BlockPool::owns(const void* p) const {
@@ -95,18 +93,33 @@ bool BlockPool::owns(const void* p) const {
 }
 
 void* BlockPool::take() {
-    if (free_ == nullptr) return nullptr;
-    FreeNode* n = free_;
-    free_       = n->next;
-    if (++used_ > peak_) peak_ = used_;
-    return n;
+    std::uint32_t h = head_.load(std::memory_order_acquire);
+    for (;;) {
+        const std::uint16_t idx = static_cast<std::uint16_t>(h & 0xFFFFu);
+        if (idx == kNil) return nullptr;
+        const std::uint32_t next = links_[idx].load(std::memory_order_relaxed);
+        const std::uint32_t tag  = ((h >> 16) + 1u) & 0xFFFFu;
+        if (head_.compare_exchange_weak(h, (tag << 16) | next, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            const std::size_t u = used_.fetch_add(1) + 1;
+            std::size_t p       = peak_.load();
+            while (u > p && !peak_.compare_exchange_weak(p, u)) {
+            }
+            return storage_ + static_cast<std::size_t>(idx) * block_size_;
+        }
+    }
 }
 
 void BlockPool::give(void* p) {
-    auto* n = static_cast<FreeNode*>(p);
-    n->next = free_;
-    free_   = n;
-    --used_;
+    const auto idx = static_cast<std::uint16_t>((static_cast<std::uint8_t*>(p) - storage_) / block_size_);
+    std::uint32_t h = head_.load(std::memory_order_acquire);
+    for (;;) {
+        links_[idx].store(static_cast<std::uint16_t>(h & 0xFFFFu), std::memory_order_relaxed);
+        const std::uint32_t tag = ((h >> 16) + 1u) & 0xFFFFu;
+        if (head_.compare_exchange_weak(h, (tag << 16) | idx, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            break;
+        }
+    }
+    used_.fetch_sub(1);
 }
 
 // =========================================================== PoolAllocator
@@ -122,8 +135,19 @@ PoolAllocator::PoolAllocator(std::initializer_list<BlockPool*> pools) {
     }
 }
 
-void* PoolAllocator::allocate(std::size_t bytes, std::size_t& capacity) {
+// Free-list lock-free (BlockPool::kLockFree): không khóa. Không có atomic 32 bit lock-free: vùng găng như trước.
+namespace {
+template <bool LockFree>
+struct PoolGuardT {
     osal::CriticalSection cs;
+};
+template <>
+struct PoolGuardT<true> {};
+using PoolGuard = PoolGuardT<BlockPool::kLockFree>;
+}  // namespace
+
+void* PoolAllocator::allocate(std::size_t bytes, std::size_t& capacity) {
+    [[maybe_unused]] const PoolGuard guard{};
     BlockPool* first_fit = nullptr;
     for (std::size_t i = 0; i < count_; ++i) {
         BlockPool* p = pools_[i];
@@ -139,7 +163,7 @@ void* PoolAllocator::allocate(std::size_t bytes, std::size_t& capacity) {
 }
 
 void PoolAllocator::release(void* block) {
-    osal::CriticalSection cs;
+    [[maybe_unused]] const PoolGuard guard{};
     for (std::size_t i = 0; i < count_; ++i) {
         if (pools_[i]->owns(block)) {
             pools_[i]->give(block);
@@ -156,7 +180,6 @@ bool PoolAllocator::owns(const void* block) const {
 }
 
 PoolStats PoolAllocator::pool_stats(std::size_t index) const {
-    osal::CriticalSection cs;
     return index < count_ ? pools_[index]->stats() : PoolStats{0, 0, 0, 0, 0};
 }
 
