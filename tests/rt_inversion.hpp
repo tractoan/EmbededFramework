@@ -12,7 +12,10 @@
 #include <cstdio>
 #include <thread>
 
-#if defined(__linux__) && !defined(__QNX__)
+#include "osal/mutex.hpp"   // port POSIX định nghĩa EP_POSIX_PTHREAD_MUTEX (mutex pthread có priority inheritance)
+
+// Chỉ port POSIX trên Linux: kernel uC/OS giả lập (tools/sim) không có priority thật; QNX ghim CPU bằng API khác.
+#if defined(__linux__) && !defined(__QNX__) && defined(EP_POSIX_PTHREAD_MUTEX)
 #define EP_TEST_HAVE_RT 1
 #include <pthread.h>
 #include <sched.h>

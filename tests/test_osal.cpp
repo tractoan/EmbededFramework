@@ -188,6 +188,6 @@ TEST(osal_mutex_priority_inheritance_under_sched_fifo) {
     CHECK(r.grabbed);
     CHECK(r.waited_ms < 150);   // không có PI: bị chặn tới khi M quay xong (400 ms) -> hết hạn 300 ms
 #else
-    std::printf("    skipped: not Linux\n");
+    std::printf("    skipped: needs Linux + POSIX OSAL port\n");
 #endif
 }

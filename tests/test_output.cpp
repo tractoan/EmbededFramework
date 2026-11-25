@@ -365,6 +365,6 @@ TEST(output_force_safe_wins_priority_inversion) {
                 static_cast<unsigned long>(r.waited_ms));
     CHECK(r.grabbed);
 #else
-    std::printf("    skipped: not Linux\n");
+    std::printf("    skipped: needs Linux + POSIX OSAL port\n");
 #endif
 }

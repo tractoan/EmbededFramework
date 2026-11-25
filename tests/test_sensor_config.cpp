@@ -519,6 +519,6 @@ TEST(sensor_config_priority_inversion_is_bounded) {
     CHECK(r.waited_ms < 150);   // thử + ngủ (không PI): Busy sau 300 ms
     CHECK_EQ(dev.value.load(), 5);
 #else
-    std::printf("    skipped: not Linux\n");
+    std::printf("    skipped: needs Linux + POSIX OSAL port\n");
 #endif
 }
