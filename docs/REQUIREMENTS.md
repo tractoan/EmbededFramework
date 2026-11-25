@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| Phiên bản tài liệu | 1.8 |
-| Ứng với code | `main` @ `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện đường cấu hình cảm biến |
-| Số test tự động | 117 test case (`tests/`) – 115 chạy trên host Linux; target QNX chạy 116; port RTOS trên kernel giả lập chạy 109 (thêm 2 test riêng QNX, không có test riêng Linux) |
+| Phiên bản tài liệu | 1.9 |
+| Ứng với code | `main` @ `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện cấu hình cảm biến (PR #15) + sửa nợ kỹ thuật runtime (DEF-001/002/006/007) |
+| Số test tự động | 120 test case (`tests/`) – 118 chạy trên host Linux; target QNX chạy 119; port RTOS trên kernel giả lập chạy 112 (thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -121,6 +121,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | SRC-22 | Rà soát nhược điểm #3: đưa các lớp giả lập / BSP stub vào repo và có CI chạy ma trận target – người khác chạy lại được |
 | SRC-23 | Rà soát nhược điểm #4: `TemperatureMonitor` không đọc I2C trên thread "app" – dùng `SensorScheduler` + `Topic` (DEF-008/009) |
 | SRC-24 | Rà soát nhược điểm cấu hình cảm biến #3–#6: đo thời gian Apply, event kết quả cấu hình chờ nhịp, tắt chia lát theo task, hủy bộ cấu hình an toàn; nhường khóa không ngủ khi không cần (DEF-011) |
+| SRC-25 | Sửa nợ kỹ thuật runtime: lịch `on_tick` trôi, không có làn ưu tiên event, spinlock MMIO, luật phân lớp chưa ép ở mức include |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -147,12 +148,13 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | ARCH-002 | Phụ thuộc một chiều: utils ◄ platform ◄ messaging ◄ services ◄ communication ◄ app ◄ product. Lớp dưới không thấy header lớp trên | SRC-01 | `target_link_libraries` từng thư mục (include path chỉ lan theo link) | Build; thử vi phạm trong lúc phát triển | `VER` |
 | ARCH-003 | HAL không dùng OSAL; khi cần chờ gọi `hal::wait_ms()` – target cài `osal::sleep_ms` sau khi kernel chạy (đảo phụ thuộc) | SRC-01 | `platform/hal/include/hal/wait.hpp`, `platform/target/zynqmp_r5_freertos/` | Build R5; dùng trong HAL R5 | `CMP` |
 | ARCH-004 | Device chỉ dùng HAL, OSAL (delay, khóa bus), utils; **không** dùng services/messaging | SRC-04, DD-05 | `platform/device/CMakeLists.txt` | Build (không link `ep_services`) | `VER` |
-| ARCH-005 | Device không tự tạo thread | DD-05 | Quy ước trong `platform/device/CMakeLists.txt`, README | – (chưa ép buộc, xem DEF-006) | `RULE` |
+| ARCH-005 | Device không tự tạo thread | DD-05 | Ép buộc lúc configure: `cmake/ep_layer_check.cmake` – `platform/device/` include `osal/thread.hpp`, `osal/osal.hpp`, `osal/queue.hpp` → lỗi CMake | Thử cài vi phạm: configure lỗi, chỉ rõ file | `VER` |
 | ARCH-006 | Business không include `hal/*`, `osal_port_types.hpp`, header vendor; không tự tạo thread (dùng `ModuleWorker`) | SRC-01 | `app/business/` | Review | `RULE` |
 | ARCH-007 | `main.cpp` duy nhất cho mọi target/sản phẩm; target hiện thực `target::init / run / stop_requested` | SRC-04 | `main.cpp`, `platform/target/include/target/target.hpp` | Build mọi target | `VER` |
 | ARCH-008 | Chọn nền tảng lúc build: `EP_TARGET` (`cmake/targets/<t>.cmake`) đặt `EP_OSAL_PORT`, `EP_HAL_PORT`, `EP_HAL_COMMON` (danh sách), `EP_NET_PORT`; `EP_PRODUCT` chọn sản phẩm | SRC-01 | `CMakeLists.txt`, `cmake/targets/` | Build 7 target | `VER` |
 | ARCH-009 | C++17, `-fno-exceptions -fno-rtti`, `-Wall -Wextra` không warning trên mọi target | SRC-07 | `CMakeLists.txt` (`ep_options`) | Build `-Wall -Wextra` | `VER` |
 | ARCH-010 | Đổi nền tảng (board/OS) không sửa `main.cpp`, services, app, product | SRC-01 | Toàn bộ | 7 target dùng chung code ứng dụng | `VER` |
+| ARCH-011 | Phân lớp ép ở mức `#include` (bổ sung mức link): core, utils, osal, hal, device, messaging, services, communication có danh sách tiền tố include bị cấm; vi phạm → FATAL_ERROR lúc configure, ghi rõ file + luật | SRC-25 | `cmake/ep_layer_check.cmake` | Cây hiện tại sạch; cài vi phạm device→`osal/thread.hpp`, hal→`services/` đều bị chặn | `VER` |
 
 ## 4. Bộ nhớ – MEM
 
@@ -326,7 +328,8 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 |---|---|---|---|---|---|
 | APP-001 | `IModule`: `on_init/on_start/on_stop/on_event/on_tick/worker()`; bảng thread: init/start/stop + event/tick trên thread "app", job/worker_tick trên worker, `on_command` trên thread kênh | SRC-01, SRC-12 | `app/runtime/include/app/module.hpp` | `module_manager_dispatches_events_and_ticks` | `VER` |
 | APP-002 | `ModuleManager` (Active Object): nhận mọi event qua `kAny` → hàng đợi `EP_CFG_APP_QUEUE_DEPTH` (`kNoWait`, đầy thì bỏ + đếm); giao cho mọi module theo thứ tự đăng ký; module không cần khóa | SRC-01 | `module_manager.cpp` | `module_manager_dispatches_events_and_ticks`, `buffer_lifecycle_through_module_manager` | `VER` |
-| APP-003 | `on_tick` theo `tick_period_ms()` (0 = không tick), đổi được lúc chạy | SRC-01 | `module_manager.cpp` | `module_manager_dispatches_events_and_ticks` | `VER` (xem DEF-002) |
+| APP-003 | `on_tick` theo `tick_period_ms()` (0 = không tick), đổi được lúc chạy; lịch **không trôi** (`svc::PeriodicSchedule`: mốc kế tiếp = mốc trước + chu kỳ), lỡ trọn chu kỳ → đếm overrun (`sys modules`), không chạy dồn; đổi chu kỳ: lần kế tiếp = lần trước + chu kỳ mới; super-loop gọi `process()` không qua `start()`: tick đầu ngay | SRC-01, SRC-25 | `module_manager.cpp` | `module_manager_dispatches_events_and_ticks`, `module_manager_ticks_do_not_drift` (20 ms + 6 ms việc: trung bình 20.0 ms; lịch cũ ~26 ms), `module_manager_tick_overrun_is_counted_not_replayed` (+ 3 mutation) | `VER` |
+| APP-008 | Làn ưu tiên: `ModuleManager::add_priority_event(id)` (≤ `EP_CFG_APP_MAX_PRIO_EVENTS` = 12) → hàng đợi riêng `EP_CFG_APP_PRIO_QUEUE_DEPTH` (8), xử lý TRƯỚC event thường, vẫn qua khi làn thường đầy; mất ở làn ưu tiên đếm riêng (`sys info`). System đăng ký `kSensorFault/Recovered`, `kOutputSafe/Resumed`, `kSystemShutdown`; sản phẩm nhiệt thêm lỗi cảm biến / cảnh báo | SRC-25 | `module_manager.hpp/.cpp`, `system.cpp`, `products/*` | `module_manager_priority_lane_survives_full_queue` (+ 2 mutation) | `VER` |
 | APP-004 | `ModuleWorker<Depth>` tùy chọn: thread riêng, hàng đợi tĩnh, `post()` không chặn (đầy → đếm), `on_job`, `on_worker_tick` lịch không trôi, đổi chu kỳ lúc chạy; khởi động sau mọi `on_start`, dừng trước `on_stop`; sản phẩm ghi đè cấu hình | SRC-12 | `module_worker.hpp/.cpp` | `test_module_worker.cpp` (6 test) | `VER` |
 | APP-005 | `on_command` không sửa trạng thái module trực tiếp: đọc atomic/ParamStore hoặc publish event | SRC-01 | Quy ước (vd. `AlarmController`) | Review | `RULE` |
 | APP-006 | `StateMachine` dùng hàm thành viên làm trạng thái, có Entry/Exit | SRC-01 | `state_machine.hpp` | Gián tiếp qua `test_alarm_controller.cpp` | `VER` |
@@ -396,13 +399,13 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 
 | Mã | Mô tả | Ảnh hưởng | Đề xuất | Trạng thái |
 |---|---|---|---|---|
-| DEF-001 | Spinlock đọc-sửa-ghi của GPIO MMIO quay không nhường CPU: với `SCHED_FIFO`, thread priority cao trên cùng lõi với thread đang giữ khóa có thể quay mãi | HAL-006 (QNX/Linux realtime) | Dùng mutex của OS hoặc `sched_yield` khi quay | `DEF` |
-| DEF-002 | Lịch `on_tick` của `ModuleManager` là `now + period` → chu kỳ trôi (vd. 1000 ms + 5 ms trễ ≈ 18 s/giờ); jitter theo event đang xử lý | APP-003, PROD-003 (`kTemperatureBatch` giả định cách đều) | Dùng `svc::PeriodicSchedule` | `DEF` |
+| DEF-001 | ~~Spinlock đọc-sửa-ghi của GPIO MMIO quay không nhường CPU~~ – đã sửa: POSIX dùng mutex pthread `PRIO_INHERIT`; bare-metal giữ spinlock (vùng găng vài lệnh; lõi đơn có ngắt dùng chung bank: thay bằng tắt ngắt). Chưa có test đảo priority riêng cho khóa này (khóa nằm trong `modify()`) | HAL-006 | – | `VER` |
+| DEF-002 | ~~Lịch `on_tick` của `ModuleManager` là `now + period` → chu kỳ trôi~~ – đã sửa (APP-003) | APP-003 | – | `VER` |
 | DEF-003 | ~~POSIX không có priority inheritance~~ (đã sửa: OSAL-009). Còn lại: uC/OS-II mặc định tạo mutex `OS_PRIO_MUTEX_CEIL_DIS` (không chống đảo priority); PIP tùy chọn (OSAL-011) chỉ đủ cho N mutex tạo đầu tiên và chưa chạy trên kernel thật | PRIO-002 (uC/OS-II) | Bật `EP_UCOS2_MUTEX_PIP_COUNT` cho sản phẩm; chọn mutex nào được PIP theo tên thay vì thứ tự tạo | `DEF` |
 | DEF-004 | `ThreadConfig` không có CPU affinity | Tính tất định trên SMP | Thêm `core_affinity`, mỗi port ánh xạ (`pthread_setaffinity_np`, `ThreadCtl`, `vTaskCoreAffinitySet`, `k_thread_cpu_pin`) | `DEF` |
 | DEF-005 | `PoolAllocator` dùng `CriticalSection` toàn cục (FreeRTOS SMP: khóa kernel mọi lõi) | MSG-004, hiệu năng SMP | Khóa theo pool hoặc free-list lock-free | `DEF` |
-| DEF-006 | Luật "device không tạo thread" chưa được build ép buộc | ARCH-005 | Kiểm tra CMake: lỗi nếu `platform/device/` include `osal/thread.hpp` / `osal/osal.hpp` | `DEF` |
-| DEF-007 | Hàng đợi event của ModuleManager không có làn ưu tiên: quá tải thì event quan trọng (lỗi, cảnh báo) có thể bị bỏ | APP-002 | Hàng đợi riêng cho event ưu tiên | `DEF` |
+| DEF-006 | ~~Luật "device không tạo thread" chưa được build ép buộc~~ – đã sửa (ARCH-005, ARCH-011) | ARCH-005 | – | `VER` |
+| DEF-007 | ~~Hàng đợi event của ModuleManager không có làn ưu tiên~~ – đã sửa (APP-008). Còn lại: làn ưu tiên cũng có giới hạn (đầy thì mất, có đếm) | APP-002 | – | `VER` |
 | DEF-008 | ~~`TemperatureMonitor::on_tick` đọc I2C (chặn) trên thread "app"~~ – đã sửa: đọc trên thread nhóm cảm biến (PROD-003, SNS-024) | APP-002 | – | `VER` |
 | DEF-009 | `Topic`/`SensorScheduler` đã dùng trong cả hai sản phẩm; `Output` dùng qua LED (Indicator). Còn lại: loại Actuator và cấu hình cảm biến (`SensorConfigurator`) chưa có sản phẩm nào dùng – sản phẩm nhiệt không có bộ chấp hành | ACT, SNS-011 | Sản phẩm drone / mẫu có actuator | `DEF` |
 | DEF-010 | Không xóa được branch trên GitHub từ môi trường phát triển (proxy chặn) – branch `feature/*` cũ còn trên remote | Vận hành | Xóa thủ công; bật "Automatically delete head branches" | `DEF` |
@@ -487,4 +490,5 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#12](https://github.com/tractoan/EmbededFramework/pull/12) | Tick/thời gian chờ đúng trên RTOS (ms → tick làm tròn lên, `tick_ms()`, chia lát theo tick, giả lập tick trên POSIX); chống đảo priority khi chờ khóa (mutex POSIX PI, chờ block thật, PIP uC/OS-II tùy chọn) | SRC-21, DD-11, OSAL-008…012, SNS-013/022/023, ACT-015, DEF-003/011/012, VER-004/010/013 |
 | [#13](https://github.com/tractoan/EmbededFramework/pull/13) | Giả lập & CI trong repo: kernel FreeRTOS/uC/OS-II/III giả lập có tick, lớp giả lập QNX, shim Nios II, stub BSP R5; `tools/ci/verify.sh`, `fetch_deps.sh`; GitHub Actions; R5 link đủ (đính chính TGT-004) | SRC-22, DD-12, OSAL-002, TGT-004, VER-004…006/012/014, DEF-012 |
 | [#14](https://github.com/tractoan/EmbededFramework/pull/14) | Cảm biến nhiệt qua `SensorScheduler`: `TemperatureMonitor` không đọc phần cứng, `notify_samples`, `app::temperature_source()`, cả hai sản phẩm | SRC-23, SNS-024, PROD-001…003, DEF-008/009 |
-| (PR này) | Hoàn thiện cấu hình cảm biến: event kết quả + thời gian Apply, tắt chia lát, hủy an toàn, nhường khóa yield-trước | SRC-24, SNS-025…027, DEF-011 |
+| [#15](https://github.com/tractoan/EmbededFramework/pull/15) | Hoàn thiện cấu hình cảm biến: event kết quả + thời gian Apply, tắt chia lát, hủy an toàn, nhường khóa yield-trước | SRC-24, SNS-025…027, DEF-011 |
+| (PR này) | Runtime: tick không trôi + overrun, làn ưu tiên event, mutex PI cho GPIO MMIO, kiểm tra phân lớp ở mức include | SRC-25, ARCH-005/011, APP-003/008, DEF-001/002/006/007 |

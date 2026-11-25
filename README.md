@@ -95,7 +95,13 @@ int main(int argc, char** argv) {
 }
 ```
 
-Mỗi lớp chỉ `target_link_libraries` tới lớp ngay dưới → include sai lớp sẽ **lỗi biên dịch**.
+Mỗi lớp chỉ `target_link_libraries` tới lớp ngay dưới → include sai lớp sẽ **lỗi biên dịch**. Thêm vào đó,
+`cmake/ep_layer_check.cmake` kiểm tra **từng `#include`** lúc configure – bắt được vi phạm mà mức link không bắt
+(vd. `device` link `osal` để có delay/mutex, nhưng include `osal/thread.hpp` là vi phạm "device không tạo thread"):
+
+```
+CMake Error: Layer rule 'device-no-thread' violated: platform/device/src/tmp102.cpp includes "osal/thread.hpp"
+```
 Lớp dưới không bao giờ biết lớp trên; giao tiếp ngược lên chỉ qua **callback/interface/event**.
 
 ---
@@ -190,8 +196,8 @@ EmbededFramework/
    └──────────────────────────────────┬───────────────────────────────────────┘
                                       ▼ on_event() -> queue_.send(kNoWait)
                     ┌───────── ModuleManager: thread "app" ─────────┐
-                    │ Queue<Event,N> ─► on_event() mọi module       │
-                    │ lịch tick      ─► on_tick() đúng chu kỳ       │
+                    │ làn ưu tiên + Queue<Event,N> ─► on_event()    │
+                    │ lịch không trôi ─► on_tick() (overrun đếm)    │
                     └──────────────────────┬────────────────────────┘
                                            │ worker_.post(Event)   (tùy chọn, từng module)
                                            ▼
@@ -200,6 +206,11 @@ EmbededFramework/
                     │ lịch không trôi    ─► on_worker_tick()        │──► publish(Event) kết quả
                     └───────────────────────────────────────────────┘
 ```
+
+Hàng đợi "app" có **làn ưu tiên**: event đăng ký bằng `modules.add_priority_event(id)` (System đã đăng ký lỗi cảm
+biến, an toàn output, shutdown; sản phẩm thêm event nghiệp vụ như lỗi / cảnh báo) đi hàng đợi riêng, được xử lý
+trước event thường và **không bị mất khi hàng đợi thường đầy**. `sys info` đếm event bị mất ở từng làn;
+`sys modules` đếm overrun của tick.
 
 - **Toàn bộ nghiệp vụ chạy trên 1 thread** (Active Object) → module **không cần mutex**, hành vi xác định, dễ test.
 - Module có việc chậm/chặn (ghi Flash, tính toán nặng, I/O đồng bộ) hoặc cần priority/chu kỳ riêng có thể

@@ -53,6 +53,12 @@ core::Status System::init(const char* product_name, ProductSetupFn setup) {
 
     // 5. Sản phẩm: module nghiệp vụ + kênh truyền thông
     if (setup == nullptr) return core::Status::InvalidArg;
+    // Làn ưu tiên của hàng đợi "app": lỗi / an toàn không được mất khi hàng đợi thường đầy (sản phẩm thêm event
+    // nghiệp vụ của nó trong setup()).
+    for (const msg::EventId id : {svc::evt::kSensorFault, svc::evt::kSensorRecovered, svc::evt::kOutputSafe,
+                                  svc::evt::kOutputResumed, sys::kSystemShutdown}) {
+        modules_.add_priority_event(id);
+    }
     ProductSetup product_setup{modules_, links_, board_, console_stream_, tasks_, sensors_, devices_, outputs_};
     st = setup(product_setup);
     outputs_.write_safe_all();   // sớm nhất có thể: mọi output (LED, actuator) an toàn trước khi có gì chạy
@@ -131,17 +137,19 @@ int System::SysCli::on_command(int argc, char** argv, svc::CommandReply& out) {
     const char* sub = argc >= 2 ? argv[1] : "info";
     if (std::strcmp(sub, "info") == 0) {
         const std::uint64_t up = osal::now_ms();
-        out.print("product : %s\r\nboard   : %s\r\nuptime  : %lu.%03lu s\r\nmodules : %u\r\ndropped : %lu events\r\n",
+        out.print("product : %s\r\nboard   : %s\r\nuptime  : %lu.%03lu s\r\nmodules : %u\r\ndropped : %lu events (+%lu priority)\r\n",
                   sys_.product_, sys_.board_.name(), static_cast<unsigned long>(up / 1000),
                   static_cast<unsigned long>(up % 1000), static_cast<unsigned>(sys_.modules_.count()),
-                  static_cast<unsigned long>(sys_.modules_.dropped_events()));
+                  static_cast<unsigned long>(sys_.modules_.dropped_events()),
+                  static_cast<unsigned long>(sys_.modules_.dropped_priority_events()));
         return 0;
     }
     if (std::strcmp(sub, "modules") == 0) {
         for (std::size_t i = 0; i < sys_.modules_.count(); ++i) {
             IModule* m = sys_.modules_.at(i);
-            out.print("  [%u] %-16s tick=%lu ms", static_cast<unsigned>(i), m->name(),
-                      static_cast<unsigned long>(m->tick_period_ms()));
+            out.print("  [%u] %-16s tick=%lu ms overruns=%lu", static_cast<unsigned>(i), m->name(),
+                      static_cast<unsigned long>(m->tick_period_ms()),
+                      static_cast<unsigned long>(sys_.modules_.tick_overruns(i)));
             if (const ModuleWorkerBase* w = m->worker()) {
                 out.print("  worker=%s jobs=%lu dropped=%lu ticks=%lu queue=%u", w->config().name,
                           static_cast<unsigned long>(w->processed()), static_cast<unsigned long>(w->dropped()),

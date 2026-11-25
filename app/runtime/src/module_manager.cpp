@@ -40,7 +40,10 @@ core::Status ModuleManager::start(const osal::ThreadConfig& task) {
             LOGE(kTag, "start '%s' failed: %s", slots_[i].module->name(), core::to_string(st));
             return st;
         }
-        slots_[i].next_tick = now + slots_[i].module->tick_period_ms();
+        Slot& sl  = slots_[i];
+        sl.period = sl.module->tick_period_ms();
+        sl.schedule.reschedule(now + sl.period);   // tick đầu tiên sau một chu kỳ
+        sl.last_tick = now;
     }
     // Worker chạy trước thread ứng dụng: việc post từ on_event đầu tiên đã có người nhận.
     for (std::size_t i = 0; i < count_; ++i) {
@@ -78,34 +81,75 @@ void ModuleManager::stop_workers() {
     }
 }
 
+core::Status ModuleManager::add_priority_event(msg::EventId id) {
+    if (running_.load()) return core::Status::Busy;
+    if (is_priority(id)) return core::Status::Ok;
+    if (prio_count_ >= prio_ids_.size()) return core::Status::NoMemory;
+    prio_ids_[prio_count_++] = id;
+    return core::Status::Ok;
+}
+
+bool ModuleManager::is_priority(msg::EventId id) const {
+    for (std::size_t i = 0; i < prio_count_; ++i) {
+        if (prio_ids_[i] == id) return true;
+    }
+    return false;
+}
+
 void ModuleManager::on_event(const msg::Event& e) {
-    if (!queue_.send(e, osal::kNoWait)) dropped_.fetch_add(1);
+    if (is_priority(e.id)) {
+        if (!prio_queue_.send(e, osal::kNoWait)) {
+            prio_dropped_.fetch_add(1);
+            return;
+        }
+    } else if (!queue_.send(e, osal::kNoWait)) {
+        dropped_.fetch_add(1);
+        return;
+    }
+    pending_.give();   // một token cho mỗi event đã xếp hàng
+}
+
+void ModuleManager::dispatch(const msg::Event& e) {
+    for (std::size_t i = 0; i < count_; ++i) slots_[i].module->on_event(e);
 }
 
 void ModuleManager::process(std::uint32_t max_wait_ms) {
     std::uint64_t now = osal::now_ms();
     std::uint32_t wait = max_wait_ms;
     for (std::size_t i = 0; i < count_; ++i) {
-        if (slots_[i].module->tick_period_ms() == 0) continue;
-        if (slots_[i].next_tick <= now) {
-            wait = 0;
-        } else if (slots_[i].next_tick - now < wait) {
-            wait = static_cast<std::uint32_t>(slots_[i].next_tick - now);
+        Slot& sl                   = slots_[i];
+        const std::uint32_t period = sl.module->tick_period_ms();
+        if (period == 0) continue;
+        if (sl.period == 0) {   // chưa có lịch (super-loop gọi process() không qua start) / module bật tick lúc chạy
+            sl.schedule.reschedule(now);   // đến hạn ngay, như trước
+        } else if (period != sl.period) {   // đổi chu kỳ: lần kế tiếp = lần trước + chu kỳ MỚI
+            sl.schedule.reschedule(sl.last_tick + period);
         }
+        sl.period = period;
+        const std::uint32_t w = sl.schedule.wait(now, wait);
+        if (w < wait) wait = w;
     }
 
-    msg::Event e;
-    if (queue_.receive(e, wait)) {
-        for (std::size_t i = 0; i < count_; ++i) slots_[i].module->on_event(e);
+    // Một event mỗi vòng, làn ưu tiên trước (tick đến hạn vẫn được xét ở dưới, kể cả khi hàng đợi luôn đầy).
+    if (pending_.take(wait)) {
+        msg::Event e;
+        if (prio_queue_.receive(e, osal::kNoWait) || queue_.receive(e, osal::kNoWait)) dispatch(e);
     }
 
     now = osal::now_ms();
     for (std::size_t i = 0; i < count_; ++i) {
-        const std::uint32_t period = slots_[i].module->tick_period_ms();
-        if (period != 0 && now >= slots_[i].next_tick) {
-            slots_[i].module->on_tick(now);
-            slots_[i].next_tick = now + period;
+        Slot& sl = slots_[i];
+        if (sl.period == 0) {
+            continue;
         }
+        if (sl.module->tick_period_ms() == 0) {   // module tắt tick
+            sl.period = 0;
+            continue;
+        }
+        if (!sl.schedule.due(now)) continue;
+        sl.last_tick = now;
+        sl.module->on_tick(now);
+        if (sl.schedule.advance(osal::now_ms(), sl.period)) sl.overruns.fetch_add(1);   // không trôi, không chạy dồn
     }
 }
 
