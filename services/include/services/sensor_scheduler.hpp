@@ -52,6 +52,12 @@ inline constexpr msg::EventId kSensorFault     = msg::evt::kServiceBase + 2;   /
 inline constexpr msg::EventId kSensorRecovered = msg::evt::kServiceBase + 3;   // payload: svc::SensorStatusEvent
 }  // namespace evt
 
+// Payload của event báo mẫu mới (SensorTaskBase::notify_samples): giá trị nằm trên topic của task.
+struct SensorSampleEvent {
+    const char* name;         // tên task
+    std::uint32_t sequence;   // TopicStamp::sequence của mẫu vừa publish
+};
+
 struct SensorStatusEvent {
     const char* name;          // tên task (chuỗi tĩnh, sống suốt chương trình)
     core::Status last_error;   // lỗi gần nhất (kSensorFault) / Ok (kSensorRecovered)
@@ -122,6 +128,14 @@ public:
     void unbind_deferred(IDeferredConfig* c);
     void post_deferred() { deferred_pending_.store(true); }   // có yêu cầu mới: áp dụng ở lần lấy mẫu kế tiếp
 
+    // Báo MỖI mẫu đã publish bằng event `id` (payload SensorSampleEvent) trên EventBus của nhóm – để module
+    // nghiệp vụ xử lý từng mẫu đúng một lần trên thread của nó (không thăm dò topic, không lệch pha với tick).
+    // CHỈ cho cảm biến nhịp thấp (≲ 50 Hz): mỗi event đi qua hàng đợi của mọi listener (DD-04). Gọi trước start.
+    void notify_samples(msg::EventId id) {
+        sample_event_  = id;
+        notify_sample_ = true;
+    }
+
 protected:
     explicit SensorTaskBase(std::uint32_t period_ms) : period_(period_ms) {}
     // Khóa thiết bị cho một lần đọc / một lát chờ (RAII).
@@ -136,6 +150,7 @@ protected:
         SensorTaskBase& t_;
     };
     bool take_discard();   // true: mẫu này phải bỏ (đọc được nhưng không publish)
+    void sample_published(std::uint32_t sequence);   // adapter gọi sau mỗi lần publish lên topic
     // Đầu MỖI lần lấy mẫu (sample()), đang giữ khóa thiết bị: áp dụng cấu hình chờ nhịp nếu có.
     void run_deferred() {
         if (deferred_pending_.load() && deferred_pending_.exchange(false)) {
@@ -154,6 +169,8 @@ private:
     std::atomic<SensorScheduler*> owner_{nullptr};
     std::atomic<IDeferredConfig*> deferred_{nullptr};
     std::atomic<bool> deferred_pending_{false};
+    msg::EventId sample_event_ = 0;
+    bool notify_sample_        = false;
 };
 
 // Định kỳ: Read là method của Device (có thể là interface, vd. &device::ITemperatureSensor::read_deci_celsius).
@@ -172,7 +189,10 @@ public:
             run_deferred();
             st = (device_.*Read)(s);
         }
-        if (core::is_ok(st) && !take_discard()) out_.publish(s, clock());
+        if (core::is_ok(st) && !take_discard()) {
+            out_.publish(s, clock());
+            sample_published(out_.sequence());
+        }
         return st;
     }
 
@@ -207,7 +227,10 @@ public:
                 st = (device_.*Read)(s, wait);
             }
             if (core::is_ok(st)) {
-                if (!take_discard()) out_.publish(s, clock());
+                if (!take_discard()) {
+                    out_.publish(s, clock());
+                    sample_published(out_.sequence());
+                }
                 return st;
             }
             if (st != core::Status::Timeout || left == 0 || clock() >= deadline) return st;   // lỗi thật / hết hạn
@@ -246,6 +269,7 @@ public:
             const std::uint32_t slice = slice_ms();
             const std::uint32_t wait  = left < slice ? left : slice;
             std::size_t n;
+            bool published = false;
             {
                 SamplingGuard g(*this);
                 if (first) run_deferred();
@@ -254,11 +278,17 @@ public:
                 for (std::size_t i = 0; i < n; ++i) {
                     Sample s{};
                     if (parser_.feed(buf[i], s)) {
-                        if (!take_discard()) out_.publish(s, clock());
+                        if (!take_discard()) {
+                            out_.publish(s, clock());
+                            published = true;
+                        }
                         got = true;
                     }
                 }
             }
+            // Báo mẫu NGOÀI khóa thiết bị (listener có thể gọi configure() trên chính task này). Nhiều mẫu trong
+            // một lần đọc: báo một lần với mẫu mới nhất (topic chỉ giữ giá trị mới nhất).
+            if (published) sample_published(out_.sequence());
             bytes_ += static_cast<std::uint32_t>(n);
             if (got || left == 0) break;
             // 0 byte mà trả về SỚM hơn thời gian chờ: UART không chờ được (đóng/lỗi) -> dừng, không quay bận;
@@ -426,6 +456,7 @@ public:
     bool running() const { return running_.load(); }
     // Nơi phát kSensorFault / kSensorRecovered khi dùng run_due() trực tiếp (start() tự gắn).
     void set_event_bus(msg::EventBus* bus) { bus_ = bus; }
+    msg::EventBus* event_bus() const { return bus_; }
 
     // Một vòng: nhóm định kỳ – chạy mọi task đến hạn (theo Config::clock), trả số ms tới hạn kế tiếp;
     // nhóm chặn – một lần sample() (chờ tối đa timeout của task), trả 0 (hoặc thời gian nghỉ nếu lỗi trả về sớm).

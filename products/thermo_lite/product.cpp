@@ -6,6 +6,7 @@
 #include "comm/cli_protocol.hpp"
 #include "messaging/buffer_allocators.hpp"
 #include "temperature_monitor/temperature_monitor.hpp"
+#include "temperature_monitor/temperature_source.hpp"
 
 namespace product {
 
@@ -28,11 +29,14 @@ core::Status setup(app::ProductSetup& s) {
     static msg::PoolAllocator pool({&pool_blocks});
     msg::Buffer::set_default_allocator(&pool);
 
-    // MCU nhỏ: stack gọn hơn (tổng 7 KB, vừa EP_CFG_STACK_POOL_BYTES = 8 KB trong product_config.hpp).
+    // MCU nhỏ: stack gọn hơn (tổng 8.5 KB, vừa EP_CFG_STACK_POOL_BYTES = 10 KB trong product_config.hpp).
     s.tasks.app  = osal::ThreadConfig{"app", osal::Priority::High, 3072, nullptr};
     s.tasks.leds = osal::ThreadConfig{"led", osal::Priority::Low, 1024, nullptr};
 
-    static app::TemperatureMonitor temperature(tc);
+    // Cảm biến nhiệt: đọc I2C trên thread riêng, không trên thread "app".
+    const auto source = app::temperature_source(s, {"snsr", osal::Priority::Realtime.lower(2), 1536, nullptr},
+                                                static_cast<std::uint32_t>(tc.sample_period_ms), 3);
+    static app::TemperatureMonitor temperature(tc, source);
     static app::AlarmController alarm(ac);
     static comm::CliProtocol console_cli;
 

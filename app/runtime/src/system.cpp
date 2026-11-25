@@ -53,7 +53,7 @@ core::Status System::init(const char* product_name, ProductSetupFn setup) {
 
     // 5. Sản phẩm: module nghiệp vụ + kênh truyền thông
     if (setup == nullptr) return core::Status::InvalidArg;
-    ProductSetup product_setup{modules_, links_, board_, console_stream_, tasks_, sensors_, outputs_};
+    ProductSetup product_setup{modules_, links_, board_, console_stream_, tasks_, sensors_, devices_, outputs_};
     st = setup(product_setup);
     outputs_.write_safe_all();   // sớm nhất có thể: mọi output (LED, actuator) an toàn trước khi có gì chạy
     if (!core::is_ok(st)) {
