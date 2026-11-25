@@ -349,6 +349,17 @@ temp.set_period_ms(125);                  // lịch mới có hiệu lực ngay 
 | Trước khi scheduler chạy | Ghi ngay | Ghi ở mẫu đầu tiên |
 | Khi nào dùng | Cần biết kết quả ngay (lệnh CLI, bước kiểm tra), đổi dải đo trước khi đọc tiếp | Listener EventBus, vòng điều khiển / thread priority cao không được chặn, cấu hình phải rơi đúng ranh giới giữa hai mẫu |
 
+Theo dõi và tinh chỉnh:
+
+- `conf.notify_results(&bus, id)`: event `SensorConfigResult{name, status, mode, apply_ms}` sau **mỗi** lần áp
+  dụng (cả hai cách), phát **ngoài** khóa thiết bị – cách duy nhất để biết lúc một yêu cầu `NextSample` thực sự
+  nằm trên chip (vd. bộ điều khiển bay cần biết khi nào dải đo IMU mới có hiệu lực).
+- `conf.last_apply_ms()` / `max_apply_ms()`: thời gian `apply()` của driver. `NextSample` chạy `apply()` trên luồng
+  lấy mẫu – `apply()` chậm (reset chip, self-test) làm trễ cả nhóm và tính vào overrun.
+- `task.set_slicing(false)`: task chặn gọi `Read` một lần cho cả timeout (driver mà mỗi lần gọi có tác dụng phụ,
+  vd. kích một lần chuyển đổi). Khi đó `Immediate` phải chờ tới hết timeout → dùng `NextSample`.
+- Hủy `SensorConfigurator` an toàn cả khi luồng lấy mẫu đang chạy (yêu cầu treo bị bỏ).
+
 Trộn hai cách: yêu cầu sau thắng – `Immediate` thành công hủy `NextSample` gửi **trước** nó; `NextSample` gửi sau
 (kể cả trong lúc `Immediate` đang chờ khóa) vẫn được ghi ở nhịp kế tiếp. Ghi lỗi ở nhịp: báo một lần qua
 `last_status()` / `failures()`, không thử lại mãi, cấu hình hiện hành giữ nguyên. Mỗi task một bộ cấu hình
@@ -361,7 +372,8 @@ Vì sao "ngay" mà vẫn an toàn:
 - **Task chặn / dòng byte**: chờ dữ liệu theo **lát 10 ms** (`SensorTaskBase::slice_ms()` = max(10 ms, 2 tick)), nhả khóa giữa các lát
   → cấu hình chen vào trong ≤ 1 lát dù timeout là 500 ms. Driver phải tôn trọng `timeout_ms` (driver trả
   `Timeout` sớm hơn timeout được coi là không biết chờ và vòng lát dừng lại).
-- **Công bằng hai chiều**: luồng lấy mẫu thấy có cấu hình đang chờ thì nhường 1 ms sau khi nhả khóa; ngược lại
+- **Công bằng hai chiều**: luồng lấy mẫu thấy có cấu hình đang chờ thì nhường sau khi nhả khóa (`yield`, chỉ ngủ
+  1 tick nếu bên kia vẫn chưa lấy được khóa); ngược lại
   `configure()` liên tục (vd. tune qua MAVLink) nhường cho luồng lấy mẫu đang chờ → không bên nào bị bỏ đói,
   kể cả khi bên cấu hình có priority cao hơn.
 - **Settling**: mẫu đọc ngay sau khi đổi dải/tốc độ có thể sai → `settle_samples` mẫu kế tiếp bị bỏ, không publish.
