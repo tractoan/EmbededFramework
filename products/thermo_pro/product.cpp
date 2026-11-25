@@ -11,6 +11,7 @@
 #include "messaging/buffer_allocators.hpp"
 #include "stats_reporter.hpp"
 #include "temperature_monitor/temperature_monitor.hpp"
+#include "temperature_monitor/temperature_source.hpp"
 
 #if EP_HAS_NET
 #include "comm/net_streams.hpp"
@@ -23,7 +24,6 @@ app::TemperatureMonitor::Config temp_cfg() {
     app::TemperatureMonitor::Config c;
     c.sample_period_ms = 500;
     c.filter_window    = 4;
-    c.fault_threshold  = 3;
     c.batch_size       = 20;    // lô 20 mẫu = 10 s dữ liệu -> StatsReporter
     c.max_batch_size   = 1000;  // vừa block 2048 B lớn nhất của pool
     return c;
@@ -48,15 +48,23 @@ void setup_buffers() {
     msg::Buffer::set_default_allocator(&pools);
 }
 
-core::Status setup_modules(app::ModuleManager& modules) {
+core::Status setup_modules(app::ProductSetup& s) {
+    // Cảm biến nhiệt: đọc I2C trên thread riêng (priority cao hơn "app"), 3 lỗi liên tiếp -> sensor fault.
+    const auto source = app::temperature_source(s, {"snsr_env", osal::Priority::Realtime.lower(2), 2048, nullptr},
+                                                static_cast<std::uint32_t>(temp_cfg().sample_period_ms), 3);
     // Cấp phát tĩnh – không dùng heap.
-    static app::TemperatureMonitor temperature(temp_cfg());
+    static app::TemperatureMonitor temperature(temp_cfg(), source);
     static app::AlarmController alarm(alarm_cfg());
     static StatsReporter stats;
 
-    core::Status st = modules.add(&temperature);
-    if (core::is_ok(st)) st = modules.add(&alarm);
-    if (core::is_ok(st)) st = modules.add(&stats);
+    core::Status st = s.modules.add(&temperature);
+    if (core::is_ok(st)) st = s.modules.add(&alarm);
+    if (core::is_ok(st)) st = s.modules.add(&stats);
+    // Sự kiện nghiệp vụ không được mất khi hàng đợi "app" quá tải
+    for (const msg::EventId id : {app::events::kSensorFault, app::events::kSensorRecovered,
+                                  app::events::kAlarmStateChanged, app::events::kAlarmAckRequest}) {
+        if (core::is_ok(st)) st = s.modules.add_priority_event(id);
+    }
     return st;
 }
 
@@ -128,7 +136,7 @@ void setup_tasks(app::TaskPlan& t) {
 core::Status setup(app::ProductSetup& s) {
     setup_buffers();
     setup_tasks(s.tasks);
-    const core::Status st = setup_modules(s.modules);
+    const core::Status st = setup_modules(s);
     return core::is_ok(st) ? setup_links(s) : st;
 }
 

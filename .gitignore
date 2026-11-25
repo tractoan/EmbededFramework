@@ -1,3 +1,4 @@
 build*/
 ep_nvram.bin
 __pycache__/
+.deps/

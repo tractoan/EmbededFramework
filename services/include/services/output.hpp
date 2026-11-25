@@ -157,7 +157,7 @@ private:
     std::atomic<std::uint32_t> last_update_ms_{0};
     std::atomic<std::uint32_t> commands_{0}, rejected_{0}, updates_{0}, overruns_{0}, safe_events_{0};
     msg::EventBus* bus_ = nullptr;
-    osal::Mutex io_mtx_;               // tuần tự hóa mọi lần ghi phần cứng
+    osal::Mutex io_mtx_{osal::MutexKind::PriorityInherit};   // tuần tự hóa mọi lần ghi phần cứng (failsafe chờ)
     osal::Thread thread_;
     std::atomic<bool> running_{false};
     PeriodicSchedule schedule_;

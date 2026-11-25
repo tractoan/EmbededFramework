@@ -1,0 +1,101 @@
+# Ma trận kiểm chứng (tools/ci/verify.sh) cho mọi push/PR. Chạy lại cục bộ đúng như CI:
+#   tools/ci/verify.sh ci                      (không cần BSP)
+#   tools/ci/fetch_deps.sh .deps && tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: host + sanitizers
+            jobs: host asan tsan
+          - name: product + coarse tick + locked pool
+            jobs: lite tick10 tick4 locked
+          - name: RTOS ports (simulated kernels)
+            jobs: sim
+          - name: QNX (shim) + Zynq A53 (qemu)
+            jobs: qnx a53
+            apt: g++-aarch64-linux-gnu qemu-user
+          - name: priority inversion (SCHED_FIFO)
+            jobs: rt
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        timeout-minutes: 10
+        run: |
+          # ubuntu-24.04: trigger man-db khi cài gói có thể chạy hàng chục phút -> tắt
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cmake g++ python3 ${{ matrix.apt }}
+      - name: Allow ThreadSanitizer mappings
+        # GCC 13 TSan không chạy được với vm.mmap_rnd_bits mặc định cao của kernel 6.x
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Verify
+        run: tools/ci/verify.sh ${{ matrix.jobs }}
+        env:
+          BUILD_ROOT: build-ci
+          STRICT: "1"
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ strategy.job-index }}
+          path: |
+            build-ci/*.log
+            build-ci/*/tests.out
+            build-ci/*/rt.out
+
+  bsp:
+    name: vendor BSP targets (R5 link, Nios II compile + host run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        timeout-minutes: 10
+        run: |
+          echo 'man-db man-db/auto-update boolean false' | sudo debconf-set-selections
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cmake g++ python3 gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - name: Cache third-party sources
+        uses: actions/cache@v4
+        with:
+          path: .deps/src
+          key: deps-${{ hashFiles('tools/ci/fetch_deps.sh') }}
+      - name: Fetch pinned third-party BSP sources
+        timeout-minutes: 10
+        run: tools/ci/fetch_deps.sh .deps
+      - name: Verify
+        run: tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
+        env:
+          BUILD_ROOT: build-ci
+          DEPS: .deps
+          STRICT: "1"
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-bsp
+          path: |
+            build-ci/*.log
+            build-ci/nios-run/*.out

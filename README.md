@@ -101,7 +101,13 @@ int main(int argc, char** argv) {
 }
 ```
 
-Mỗi lớp chỉ `target_link_libraries` tới lớp ngay dưới → include sai lớp sẽ **lỗi biên dịch**.
+Mỗi lớp chỉ `target_link_libraries` tới lớp ngay dưới → include sai lớp sẽ **lỗi biên dịch**. Thêm vào đó,
+`cmake/ep_layer_check.cmake` kiểm tra **từng `#include`** lúc configure – bắt được vi phạm mà mức link không bắt
+(vd. `device` link `osal` để có delay/mutex, nhưng include `osal/thread.hpp` là vi phạm "device không tạo thread"):
+
+```
+CMake Error: Layer rule 'device-no-thread' violated: platform/device/src/tmp102.cpp includes "osal/thread.hpp"
+```
 Lớp dưới không bao giờ biết lớp trên; giao tiếp ngược lên chỉ qua **callback/interface/event**.
 
 ---
@@ -178,8 +184,11 @@ EmbededFramework/
 │   ├── thermo_lite/            # 2 module, chỉ CLI, cấu hình nhỏ cho MCU ít RAM
 │   └── hw_bringup/             # bring-up phần cứng trên CPU Linux: 12 serial, GNSS, 20 DI/DO, 2 IMU, MAVLink v2
 ├── tools/                      # modbus_udp_client.py, mavlink_client.py (trạm mặt đất tối giản),
-│                               # check_mavlink_pymavlink.py (đối chiếu bằng pymavlink)
-│   └── mavlink/                # bringup.xml (dialect), bringup_gcs.py, mavlink_dialect.py (hw_bringup)
+│   │                           # check_mavlink_pymavlink.py (đối chiếu bằng pymavlink)
+│   ├── mavlink/                # bringup.xml (dialect), bringup_gcs.py, mavlink_dialect.py (hw_bringup)
+│   ├── ci/                     # verify.sh (ma trận kiểm chứng), fetch_deps.sh (BSP vendor, commit cố định)
+│   └── sim/                    # kernel FreeRTOS/uC/OS-II/III giả lập, lớp giả lập QNX, shim Nios II, stub BSP R5
+├── .github/workflows/ci.yml    # CI: chạy tools/ci/verify.sh cho mỗi push/PR
 └── tests/                      # unit test host + mocks HAL/stream
 ```
 
@@ -200,8 +209,8 @@ EmbededFramework/
    └──────────────────────────────────┬───────────────────────────────────────┘
                                       ▼ on_event() -> queue_.send(kNoWait)
                     ┌───────── ModuleManager: thread "app" ─────────┐
-                    │ Queue<Event,N> ─► on_event() mọi module       │
-                    │ lịch tick      ─► on_tick() đúng chu kỳ       │
+                    │ làn ưu tiên + Queue<Event,N> ─► on_event()    │
+                    │ lịch không trôi ─► on_tick() (overrun đếm)    │
                     └──────────────────────┬────────────────────────┘
                                            │ worker_.post(Event)   (tùy chọn, từng module)
                                            ▼
@@ -210,6 +219,11 @@ EmbededFramework/
                     │ lịch không trôi    ─► on_worker_tick()        │──► publish(Event) kết quả
                     └───────────────────────────────────────────────┘
 ```
+
+Hàng đợi "app" có **làn ưu tiên**: event đăng ký bằng `modules.add_priority_event(id)` (System đã đăng ký lỗi cảm
+biến, an toàn output, shutdown; sản phẩm thêm event nghiệp vụ như lỗi / cảnh báo) đi hàng đợi riêng, được xử lý
+trước event thường và **không bị mất khi hàng đợi thường đầy**. `sys info` đếm event bị mất ở từng làn;
+`sys modules` đếm overrun của tick.
 
 - **Toàn bộ nghiệp vụ chạy trên 1 thread** (Active Object) → module **không cần mutex**, hành vi xác định, dễ test.
 - Module có việc chậm/chặn (ghi Flash, tính toán nặng, I/O đồng bộ) hoặc cần priority/chu kỳ riêng có thể
@@ -307,6 +321,25 @@ Nhóm định kỳ theo **bus và nhịp**, không theo loại cảm biến: tas
 chậm đặt chung nhóm với IMU 1 kHz sẽ làm trễ IMU. Lịch định kỳ theo đồng hồ OSAL (1 ms); nhanh hơn 1 kHz hoặc
 jitter dưới 1 ms: dùng task **chặn** chờ ngắt DRDY.
 
+#### Module nghiệp vụ nhận dữ liệu cảm biến (ví dụ: `TemperatureMonitor`)
+
+Module nghiệp vụ **không đọc phần cứng**. Sản phẩm nối cảm biến vào một nhóm lấy mẫu (thread riêng, priority
+cao hơn "app") và đưa topic cho module:
+
+```cpp
+// product::setup(): đọc TMP102 trên thread "snsr_env", 500 ms, 3 lỗi liên tiếp -> sensor fault
+const auto src = app::temperature_source(s, {"snsr_env", osal::Priority::Realtime.lower(2), 2048, nullptr}, 500, 3);
+static app::TemperatureMonitor temperature(temp_cfg(), src);
+```
+
+- `task.notify_samples(events::kTemperatureRaw)`: mỗi mẫu publish lên topic kèm một event nhẹ → module xử lý
+  **từng mẫu đúng một lần** trên thread "app" (không thăm dò, không lệch pha giữa tick module và nhịp lấy mẫu).
+  Hàng đợi app dồn → mẫu giữa bị bỏ và đếm (`temp`: `missed=`). Chỉ cho cảm biến nhịp thấp (≲ 50 Hz); IMU/
+  dữ liệu nhanh: đọc `Topic` trực tiếp trong vòng điều khiển.
+- `temp.period_ms` áp lên task cảm biến (đổi ngay); lô `kTemperatureBatch` dùng timestamp **lúc đọc** cảm biến.
+- Lỗi đọc: `SensorScheduler` đếm, N lần liên tiếp → `svc::evt::kSensorFault`; module chuyển tiếp thành
+  `events::kSensorFault` (chỉ cho đúng task của nó). Chi tiết lỗi / thời gian đọc: `sys sensors`.
+
 #### Cấu hình cảm biến: áp dụng **ngay** hoặc **chờ nhịp** lấy mẫu
 
 ```cpp
@@ -340,6 +373,17 @@ temp.set_period_ms(125);                  // lịch mới có hiệu lực ngay 
 | Trước khi scheduler chạy | Ghi ngay | Ghi ở mẫu đầu tiên |
 | Khi nào dùng | Cần biết kết quả ngay (lệnh CLI, bước kiểm tra), đổi dải đo trước khi đọc tiếp | Listener EventBus, vòng điều khiển / thread priority cao không được chặn, cấu hình phải rơi đúng ranh giới giữa hai mẫu |
 
+Theo dõi và tinh chỉnh:
+
+- `conf.notify_results(&bus, id)`: event `SensorConfigResult{name, status, mode, apply_ms}` sau **mỗi** lần áp
+  dụng (cả hai cách), phát **ngoài** khóa thiết bị – cách duy nhất để biết lúc một yêu cầu `NextSample` thực sự
+  nằm trên chip (vd. bộ điều khiển bay cần biết khi nào dải đo IMU mới có hiệu lực).
+- `conf.last_apply_ms()` / `max_apply_ms()`: thời gian `apply()` của driver. `NextSample` chạy `apply()` trên luồng
+  lấy mẫu – `apply()` chậm (reset chip, self-test) làm trễ cả nhóm và tính vào overrun.
+- `task.set_slicing(false)`: task chặn gọi `Read` một lần cho cả timeout (driver mà mỗi lần gọi có tác dụng phụ,
+  vd. kích một lần chuyển đổi). Khi đó `Immediate` phải chờ tới hết timeout → dùng `NextSample`.
+- Hủy `SensorConfigurator` an toàn cả khi luồng lấy mẫu đang chạy (yêu cầu treo bị bỏ).
+
 Trộn hai cách: yêu cầu sau thắng – `Immediate` thành công hủy `NextSample` gửi **trước** nó; `NextSample` gửi sau
 (kể cả trong lúc `Immediate` đang chờ khóa) vẫn được ghi ở nhịp kế tiếp. Ghi lỗi ở nhịp: báo một lần qua
 `last_status()` / `failures()`, không thử lại mãi, cấu hình hiện hành giữ nguyên. Mỗi task một bộ cấu hình
@@ -349,10 +393,11 @@ Vì sao "ngay" mà vẫn an toàn:
 
 - **Task định kỳ**: `configure()` chỉ phải chờ tối đa **một lần đọc** đang dở (không chờ tới nhịp kế tiếp – với
   chu kỳ 1000 ms vẫn áp dụng trong ~0 ms).
-- **Task chặn / dòng byte**: chờ dữ liệu theo **lát 10 ms** (`SensorTaskBase::kSliceMs`), nhả khóa giữa các lát
+- **Task chặn / dòng byte**: chờ dữ liệu theo **lát 10 ms** (`SensorTaskBase::slice_ms()` = max(10 ms, 2 tick)), nhả khóa giữa các lát
   → cấu hình chen vào trong ≤ 1 lát dù timeout là 500 ms. Driver phải tôn trọng `timeout_ms` (driver trả
   `Timeout` sớm hơn timeout được coi là không biết chờ và vòng lát dừng lại).
-- **Công bằng hai chiều**: luồng lấy mẫu thấy có cấu hình đang chờ thì nhường 1 ms sau khi nhả khóa; ngược lại
+- **Công bằng hai chiều**: luồng lấy mẫu thấy có cấu hình đang chờ thì nhường sau khi nhả khóa (`yield`, chỉ ngủ
+  1 tick nếu bên kia vẫn chưa lấy được khóa); ngược lại
   `configure()` liên tục (vd. tune qua MAVLink) nhường cho luồng lấy mẫu đang chờ → không bên nào bị bỏ đói,
   kể cả khi bên cấu hình có priority cao hơn.
 - **Settling**: mẫu đọc ngay sau khi đổi dải/tốc độ có thể sai → `settle_samples` mẫu kế tiếp bị bỏ, không publish.
@@ -471,7 +516,51 @@ vùng RAM riêng). Mỗi port ánh xạ tuyến tính 16 mức sang priority nat
 | FreeRTOS | `configMAX_PRIORITIES-1` … `tskIDLE_PRIORITY` (số lớn = cao) | – |
 | uC/OS-II | `EP_UCOS2_PRIO_TOP` (4) … tăng `EP_UCOS2_PRIO_STRIDE` (3) mỗi mức (số nhỏ = cao); tối đa STRIDE task cùng mức (priority native duy nhất) | kiểm tra lúc build so với `OS_LOWEST_PRIO` |
 | uC/OS-III | `EP_UCOS3_PRIO_TOP` (4) … +1 mỗi mức; nhiều task cùng mức chạy round-robin | kiểm tra lúc build so với `OS_CFG_PRIO_MAX` |
-| POSIX (Linux, QNX) | Mặc định bỏ qua (chỉ ghi nhận để hiển thị). Với `EP_POSIX_REALTIME=1` (target `zynqmp_a53_linux`, `qnx`): `SCHED_FIFO` 85 … 10 (`EP_POSIX_RT_PRIO_BASE + EP_POSIX_RT_PRIO_STEP·mức`, mặc định 10 + 5·mức); thiếu quyền thì giữ chính sách mặc định và target in cảnh báo | Linux: `CAP_SYS_NICE` hoặc root. QNX: priority > 63 cần `PROCMGR_AID_PRIORITY` (root). Target gọi thêm `mlockall` |
+| POSIX (Linux, QNX) | Mutex là `pthread_mutex` **`PTHREAD_PRIO_INHERIT`** (chờ có hạn: `pthread_mutex_clocklock` / QNX `pthread_mutex_timedlock_monotonic`). Priority mặc định bỏ qua (chỉ ghi nhận để hiển thị). Với `EP_POSIX_REALTIME=1` (target `zynqmp_a53_linux`, `qnx`): `SCHED_FIFO` 85 … 10 (`EP_POSIX_RT_PRIO_BASE + EP_POSIX_RT_PRIO_STEP·mức`, mặc định 10 + 5·mức); thiếu quyền thì giữ chính sách mặc định và target in cảnh báo | Linux: `CAP_SYS_NICE` hoặc root. QNX: priority > 63 cần `PROCMGR_AID_PRIORITY` (root). Target gọi thêm `mlockall` |
+
+#### Đa lõi (SMP)
+
+- `ThreadConfig::cpu_mask`: bit i = lõi i, 0 = mọi lõi. Linux/QNX: thread tự ghim trước khi chạy code người dùng;
+  FreeRTOS SMP (`configNUMBER_OF_CORES > 1`, `configUSE_CORE_AFFINITY`): `xTaskCreateStaticAffinitySet`; uC/OS
+  lõi đơn: chỉ lõi 0. Mask có lõi không tồn tại → `start()` trả `InvalidArg`.
+
+  ```cpp
+  s.sensors.add(&fast, {"snsr_imu", osal::Priority::Realtime, 2048, nullptr, 1u << 1});   // IMU trên lõi 1
+  ```
+- Pool `msg::Buffer` **lock-free** (không khóa kernel, không tắt ngắt trên mọi lõi): CPU không có atomic 32 bit
+  lock-free (Nios II) dùng vùng găng như trước.
+- `osal::MutexKind::PriorityInherit` đánh dấu mutex mà thread priority cao có thể phải chờ (framework: khóa thiết
+  bị cảm biến, khóa I/O output). Chỉ uC/OS-II phân biệt (PIP là tài nguyên hiếm); các port khác mọi mutex đều
+  kế thừa priority.
+
+#### Chống đảo priority và thời gian chờ theo tick
+
+- **Chờ khóa là chờ THẬT trên mutex** (`Mutex::try_lock(timeout)`), không "thử + ngủ": thread priority cao đang
+  chờ thì OS nâng priority thread giữ khóa (priority inheritance) → thread priority trung bình không chen vào được.
+  Áp dụng cho `SensorConfigurator::configure()` (khóa thiết bị) và `Output::force_safe()` (khóa I/O, ≤ 5 ms).
+  Đo trên Linux `SCHED_FIFO`, một CPU, thread trung bình quay 400 ms: bên priority cao lấy được khóa sau 20 ms
+  (đúng phần việc còn lại của bên giữ khóa); cách cũ "thử + ngủ": không lấy được trong 300 ms.
+- Priority inheritance theo port: FreeRTOS, uC/OS-III, POSIX (Linux/QNX) – có sẵn. **uC/OS-II**: mutex chỉ chống
+  đảo priority khi có PIP riêng; bật bằng `EP_UCOS2_MUTEX_PIP_COUNT=N` (N PIP
+  `EP_UCOS2_MUTEX_PIP_FIRST…`, phải cao hơn mọi task: `< EP_UCOS2_PRIO_TOP` – tăng `EP_UCOS2_PRIO_TOP` để có chỗ)
+  – chỉ cấp cho mutex `MutexKind::PriorityInherit`, thu hồi khi mutex bị hủy.
+  Mặc định tắt (N = 0): giữ cấu hình priority hiện có.
+- **ms → tick làm tròn LÊN, tối thiểu 1 tick** ở mọi port (`osal/detail/ticks.hpp`). Trước đây FreeRTOS dùng
+  `pdMS_TO_TICKS` (làm tròn xuống): `sleep_ms(1)` = 0 tick ở tick < 1000 Hz, `now_ms()` = 0 ở tick > 1 kHz.
+- `osal::tick_ms()`: chu kỳ tick. Lần chờ N tick kết thúc ở ranh giới tick, có thể sớm hơn yêu cầu tới gần một
+  tick; task chặn chờ theo lát `slice_ms() = max(10 ms, 2 tick)` và chỉ coi driver là "không biết chờ" khi trả
+  về sớm hơn mức một tick.
+- Mọi thời hạn chờ đo bằng thời gian, không đếm số lần thử.
+
+Chạy cả bộ test như trên RTOS tick thô (port POSIX giả lập tick: `now_ms()` lượng tử hóa, chờ/ngủ kết thúc ở
+ranh giới tick):
+
+```bash
+cmake -S . -B build-tick10 -DEP_POSIX_TICK_MS=10
+```
+```bash
+cmake --build build-tick10 -j && ./build-tick10/tests/ep_tests
+```
 
 ---
 
@@ -740,7 +829,9 @@ việc nối nền tảng với ứng dụng chỉ diễn ra ở `main.cpp` thư
    (tham khảo `osal_freertos.cpp`, `osal_ucos2.cpp`, `osal_ucos3.cpp`).
 3. Đặt `EP_OSAL_PORT=<os>` trong file target (`cmake/targets/*.cmake`). `Queue<T,N>` tự động hoạt động vì được viết trên Mutex/Semaphore.
 4. Chạy `tests/test_osal.cpp` trên port mới: các test `osal_*` kiểm tra đúng những ngữ nghĩa mà mọi port phải giữ
-   (`kNoWait` không chặn, timeout có hạn, semaphore không vượt `max`, tạo/join thread lặp lại, vùng găng lồng nhau).
+   (`kNoWait` không chặn, timeout có hạn đo theo thời gian, semaphore không vượt `max`, tạo/join thread lặp lại,
+   vùng găng lồng nhau). Đổi ms ↔ tick bằng `osal/detail/ticks.hpp` (làm tròn lên); cài `tick_ms()`; `Mutex` phải
+   block thật khi chờ và có priority inheritance nếu OS hỗ trợ.
 
 Bảng ánh xạ của các port hiện có:
 
@@ -748,7 +839,8 @@ Bảng ánh xạ của các port hiện có:
 |---|---|---|---|
 | Chờ mãi / không chờ | `portMAX_DELAY` / 0 | timeout `0` / `OSSemAccept`, `OSMutexAccept` | timeout `0` + `BLOCKING` / `NON_BLOCKING` |
 | Priority (16 mức logic) | ánh xạ tuyến tính, chia sẻ | **duy nhất mỗi task** → mỗi mức một dải `EP_UCOS2_PRIO_STRIDE` priority, port lấy chỗ trống | 1 số / mức, round-robin (`EP_UCOS3_PRIO_TOP`) |
-| Mutex | mutex có kế thừa priority | `OSMutexCreate(OS_PRIO_MUTEX_CEIL_DIS)`, hoặc semaphore nhị phân nếu bản cũ | `OS_MUTEX` |
+| Mutex | mutex có kế thừa priority | `OSMutexCreate(PIP)` cho `EP_UCOS2_MUTEX_PIP_COUNT` mutex đầu tiên, còn lại `OS_PRIO_MUTEX_CEIL_DIS` (không chống đảo priority); semaphore nhị phân nếu bản cũ | `OS_MUTEX` (kế thừa priority) |
+| ms → tick | làm tròn lên, ≥ 1 tick (không dùng `pdMS_TO_TICKS`) | làm tròn lên, ≥ 1 tick | làm tròn lên, ≥ 1 tick |
 | Stack khi `stack_mem == nullptr` | vùng stack tĩnh chung + `xTaskCreateStatic` | vùng stack tĩnh chung | vùng stack tĩnh chung |
 | Kết thúc thread / `join` | semaphore `done` + `vTaskDelete(NULL)` | `done` + `OSTaskDel(OS_PRIO_SELF)` | `done`, task tự treo, `join` gọi `OSTaskDel` (TCB nằm trong `Thread`) |
 | Vùng găng | `taskENTER_CRITICAL` | `OS_CPU_SR_Save/Restore` (`OS_CRITICAL_METHOD == 3`) | `CPU_SR_Save/Restore` (uC/CPU) |
@@ -793,6 +885,33 @@ và `tests/test_mavlink.cpp`; với bản tin riêng của sản phẩm: `commun
 ---
 
 ## 7. Build & chạy
+
+### Kiểm chứng tự động (CI) – chạy lại được trên máy bất kỳ
+
+Ma trận kiểm chứng nằm trong repo: `tools/ci/verify.sh` (một lệnh cho mỗi job, in bảng kết quả) và
+`.github/workflows/ci.yml` chạy nó cho mỗi push/PR. Giả lập dùng cho kiểm thử ở `tools/sim/`.
+
+```bash
+tools/ci/verify.sh ci
+```
+```bash
+tools/ci/fetch_deps.sh .deps && DEPS=.deps tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
+```
+
+| Job | Kiểm chứng |
+|---|---|
+| `host`, `asan`, `tsan`, `lite` | host `-Werror`, ASan + UBSan, TSan (0 cảnh báo), sản phẩm thermo_lite |
+| `tick10`, `tick4` | port POSIX giả lập tick RTOS 10 ms / 4 ms |
+| `rt` | đảo priority thật (`SCHED_FIFO`, chạy bằng root/`sudo`) – 3 test phải thực sự chạy |
+| `sim-freertos[-100]`, `sim-ucos2[-100]`, `sim-ucos3[-250]` | **port OSAL FreeRTOS / uC/OS-II / uC/OS-III thật** chạy toàn bộ test trên kernel giả lập, tick 1000 / 100 / 250 Hz |
+| `qnx` | port QNX trên lớp giả lập QNX |
+| `a53` | aarch64 Linux (Zynq APU) qua `qemu-aarch64` |
+| `r5` | Zynq RPU FreeRTOS: firmware **link đủ** với driver embeddedsw + kernel FreeRTOS R5 |
+| `nios-opencores`, `nios-avalon` | Nios II: biên dịch với header BSP thật (thiếu `nios2-elf-gcc` nên không link) |
+| `nios-run` | firmware Nios II chạy trên host (uC/OS-II giả lập + HAL giả): lưu tham số vào flash, khởi động lại, nạp lại |
+
+Nhóm: `quick` (host asan tsan, mặc định), `sim`, `ci` (mọi job không cần BSP), `all`. Thiếu công cụ (vd.
+`qemu-aarch64`) thì job báo SKIP; `STRICT=1` (CI) coi SKIP là lỗi.
 
 ### Linux (mô phỏng phần cứng)
 

@@ -8,6 +8,15 @@ namespace svc {
 namespace {
 constexpr const char* kTag     = "sensors";
 constexpr std::uint32_t kPollMs = 50;   // chờ tối đa mỗi vòng để kịp thấy yêu cầu dừng
+
+// Nhường khóa thiết bị cho bên đang chờ (vừa nhả khóa xong). Thử yield trước: đủ khi bên kia cùng/cao priority
+// hoặc mutex trao quyền thẳng cho bên chờ (PI futex Linux). Chỉ khi bên kia VẪN chưa lấy được khóa mới ngủ 1 tick
+// (bên chờ priority thấp hơn: yield không cho nó chạy).
+void hand_off(const std::atomic<std::uint32_t>& acquired, std::uint32_t before) {
+    osal::yield();
+    if (acquired.load() != before) return;
+    osal::sleep_ms(1);
+}
 }  // namespace
 
 // ------------------------------------------------------- SensorTaskBase
@@ -20,33 +29,58 @@ core::Status SensorTaskBase::set_period_ms(std::uint32_t ms) {
 
 bool SensorTaskBase::lock_device(std::uint32_t timeout_ms) {
     config_waiting_.fetch_add(1);   // báo cho luồng lấy mẫu: nhường khóa giữa hai lát
-    bool ok = false;
-    for (std::uint32_t waited = 0;; ++waited) {
-        if (dev_mtx_.try_lock(osal::kNoWait)) {
-            ok = true;
-            break;
-        }
-        if (waited >= timeout_ms) break;
-        osal::sleep_ms(1);
-    }
+    // Chờ THẬT trên mutex (không thử + ngủ): OS biết thread này đang chờ khóa nên nâng priority luồng lấy mẫu
+    // đang giữ khóa (priority inheritance) – thread priority trung bình không chen vào làm cấu hình hết hạn.
+    const bool ok = dev_mtx_.try_lock(timeout_ms);
+    if (ok) config_acquired_.fetch_add(1);
     config_waiting_.fetch_sub(1);
     return ok;
 }
 
+std::uint32_t SensorTaskBase::slice_ms() {
+    const std::uint32_t two_ticks = 2u * osal::tick_ms();   // ≥ 2 tick: phân biệt được "chờ đủ" với "trả về ngay"
+    return kSliceMs > two_ticks ? kSliceMs : two_ticks;
+}
+
+bool SensorTaskBase::returned_early(std::uint64_t start, std::uint64_t end, std::uint32_t wait_ms) {
+    // Chờ N tick trên RTOS có thể kết thúc sớm tới gần một tick (ranh giới tick) -> cho phép sai một tick.
+    return end + osal::tick_ms() < start + wait_ms;
+}
+
 void SensorTaskBase::unlock_device() {
+    const bool waiting         = sampler_waiting_.load();
+    const std::uint32_t before = sampler_acquired_.load();
     dev_mtx_.unlock();
-    if (sampler_waiting_.load()) osal::sleep_ms(1);   // cấu hình liên tục không được bỏ đói việc lấy mẫu
+    if (waiting) hand_off(sampler_acquired_, before);   // cấu hình liên tục không được bỏ đói việc lấy mẫu
 }
 
 void SensorTaskBase::sampling_lock() {
     sampler_waiting_.store(true);
     dev_mtx_.lock();
+    sampler_acquired_.fetch_add(1);
     sampler_waiting_.store(false);
 }
 
 void SensorTaskBase::sampling_unlock() {
+    const bool waiting         = config_waiting_.load() > 0;
+    const std::uint32_t before = config_acquired_.load();
     dev_mtx_.unlock();
-    if (config_waiting_.load() > 0) osal::sleep_ms(1);   // cho cấu hình đang chờ chen vào trước lát kế tiếp
+    if (waiting) hand_off(config_acquired_, before);   // cho cấu hình đang chờ chen vào trước lát kế tiếp
+}
+
+void SensorTaskBase::after_sampling() {
+    if (!deferred_ran_) return;
+    deferred_ran_ = false;
+    deferred_calls_.fetch_add(1);   // unbind_deferred() chờ tới khi không còn lời gọi nào vào bộ cấu hình
+    if (IDeferredConfig* d = deferred_.load()) d->after_unlock();
+    deferred_calls_.fetch_sub(1);
+}
+
+void SensorTaskBase::sample_published(std::uint32_t sequence) {
+    if (!notify_sample_) return;
+    SensorScheduler* s = owner_.load();
+    msg::EventBus* bus = s != nullptr ? s->event_bus() : nullptr;
+    if (bus != nullptr) bus->publish(msg::Event::make(sample_event_, SensorSampleEvent{name(), sequence}));
 }
 
 bool SensorTaskBase::bind_deferred(IDeferredConfig* c) {
@@ -55,8 +89,13 @@ bool SensorTaskBase::bind_deferred(IDeferredConfig* c) {
 }
 
 void SensorTaskBase::unbind_deferred(IDeferredConfig* c) {
+    // Hủy bộ cấu hình an toàn khi luồng lấy mẫu đang chạy: apply_pending() chạy dưới khóa thiết bị -> gỡ dưới
+    // khóa; after_unlock() chạy ngoài khóa -> chờ lời gọi đang dở kết thúc.
+    dev_mtx_.lock();
     IDeferredConfig* expected = c;
     deferred_.compare_exchange_strong(expected, nullptr);
+    dev_mtx_.unlock();
+    while (deferred_calls_.load() != 0) osal::yield();
 }
 
 bool SensorTaskBase::take_discard() {

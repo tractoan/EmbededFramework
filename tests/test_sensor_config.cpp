@@ -2,13 +2,17 @@
 // nối tham số -> cấu hình (SensorParamBinding, SensorPeriodBinding).
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <thread>
+#include <vector>
+#include <cstring>
 
 #include "device/tmp102.hpp"
 #include "mocks.hpp"
 #include "osal/semaphore.hpp"
 #include "osal/time.hpp"
+#include "rt_inversion.hpp"
 #include "services/sensor_param_binding.hpp"
 #include "services/sensor_scheduler.hpp"
 #include "test_framework.hpp"
@@ -191,7 +195,8 @@ TEST(sensor_config_never_interleaves_with_a_read) {
     const std::uint32_t during = topic.sequence() - before;
     group.stop();
     std::printf("    continuous configure for 100 ms: %u samples still taken (read = 2 ms), %d busy\n", during, busy);
-    CHECK(during >= 10);
+    // Mỗi lần nhường là một lần ngủ ≥ 1 tick: tick thô (RTOS 100 Hz) thì ít mẫu hơn, nhưng vẫn không bị bỏ đói.
+    CHECK(during >= (osal::tick_ms() == 1 ? 10u : 3u));
     CHECK_EQ(busy, 0);
     CHECK_EQ(dev.overlaps.load(), 0);
 }
@@ -204,7 +209,12 @@ TEST(sensor_config_busy_when_device_held_too_long_and_settle_discard) {
     dev.read_us = 200000;                                     // một lần đọc "kẹt" 200 ms
     std::thread reader([&] { task.sample(&osal::now_ms); });
     CHECK(wait_until([&] { return dev.inside.load(); }));
+    const auto tb = std::chrono::steady_clock::now();
     CHECK(conf.configure(7) == core::Status::Busy);           // không chờ quá lock_timeout_ms
+    const std::uint64_t busy_after = ms_since(tb);
+    std::printf("    configure() gave up after %lu ms (lock_timeout_ms = 20, tick %u ms)\n",
+                static_cast<unsigned long>(busy_after), osal::tick_ms());
+    CHECK(busy_after + osal::tick_ms() >= 20 && busy_after <= 20 + 2 * osal::tick_ms() + 10);   // đo THỜI GIAN
     CHECK_EQ(conf.failures(), 1u);
     reader.join();
     dev.read_us = 0;
@@ -461,4 +471,179 @@ TEST(sensor_param_binding_next_sample_does_not_block_the_publisher) {
     task.sample(&osal::now_ms);                                   // nhịp kế tiếp
     CHECK_EQ(dev.value.load(), 4);
     CHECK(core::is_ok(conf.last_status()));
+}
+
+TEST(sensor_slicing_is_tick_aware) {
+    using B = svc::SensorTaskBase;
+    const std::uint32_t tick = osal::tick_ms();
+    CHECK(B::slice_ms() >= B::kSliceMs && B::slice_ms() >= 2 * tick);
+    const std::uint32_t w = B::slice_ms();                     // lát thực tế (≥ 2 tick)
+    CHECK(B::returned_early(100, 100, w));                     // trả về ngay: driver không chờ
+    CHECK(!B::returned_early(100, 100 + w, w));                // chờ đủ
+    CHECK(!B::returned_early(100, 100 + w - tick, w));         // ngắn hơn tới một tick (ranh giới tick): vẫn là chờ
+}
+
+TEST(sensor_config_priority_inversion_is_bounded) {
+#if defined(EP_TEST_HAVE_RT)
+    // Luồng lấy mẫu priority thấp đang đọc (giữ khóa thiết bị), thread priority trung bình chiếm CPU,
+    // thread cấu hình priority cao gọi configure(): phải lấy được khóa nhờ priority inheritance.
+    struct SpinDevice {
+        core::Status read(std::int32_t& out) {
+            signal_();
+            rt::hold_work(20);
+            out = 1;
+            return core::Status::Ok;
+        }
+        core::Status apply(const int& v) {
+            value = v;
+            return core::Status::Ok;
+        }
+        std::function<void()> signal_;
+        std::atomic<int> value{0};
+    };
+    SpinDevice dev;
+    msg::Topic<std::int32_t> topic;
+    svc::SensorTask<SpinDevice, std::int32_t, &SpinDevice::read> task("spin", dev, topic, 1000);
+    svc::SensorConfigurator<SpinDevice, int, &SpinDevice::apply> conf(task, dev, 0, /*lock_timeout_ms*/ 300);
+    const rt::Result r = rt::run_inversion(
+        [&](auto signal) {
+            dev.signal_ = signal;
+            task.sample(&osal::now_ms);
+        },
+        [&] { return core::is_ok(conf.configure(5)); });
+    if (!r.ran) {
+        std::printf("    skipped: no SCHED_FIFO permission\n");
+        return;
+    }
+    std::printf("    priority inversion: configure() succeeded after %lu ms (sampler needs 20 ms CPU, hog 400 ms)\n",
+                static_cast<unsigned long>(r.waited_ms));
+    CHECK(r.grabbed);
+    CHECK(r.waited_ms < 150);   // thử + ngủ (không PI): Busy sau 300 ms
+    CHECK_EQ(dev.value.load(), 5);
+#else
+    std::printf("    skipped: needs Linux + POSIX OSAL port\n");
+#endif
+}
+
+// ---------------------------------------------------------------- kết quả, thời gian Apply, chia lát, hủy an toàn
+namespace {
+// Ghi lại SensorConfigResult; ngay trong lúc nhận event thử chiếm khóa thiết bị: phải được (event phát NGOÀI khóa).
+struct ResultListener final : msg::IEventListener {
+    explicit ResultListener(svc::SensorTaskBase& t) : task(t) {}
+    void on_event(const msg::Event& e) override {
+        svc::SensorConfigResult r{};
+        if (!e.get(r)) return;
+        results.push_back(r);
+        if (task.lock_device(0)) {
+            task.unlock_device();
+        } else {
+            locked_out.fetch_add(1);
+        }
+    }
+    svc::SensorTaskBase& task;
+    std::vector<svc::SensorConfigResult> results;
+    std::atomic<int> locked_out{0};
+};
+constexpr msg::EventId kConfigResult = 0x7701;
+
+struct CountingDrdy {   // task chặn: đếm số lần gọi Read
+    core::Status read(std::int32_t& out, std::uint32_t timeout_ms) {
+        reads.fetch_add(1);
+        if (!drdy.take(timeout_ms)) return core::Status::Timeout;
+        out = 1;
+        return core::Status::Ok;
+    }
+    core::Status apply(const int& v) {
+        value = v;
+        return core::Status::Ok;
+    }
+    osal::Semaphore drdy{0, 4};
+    std::atomic<int> value{0}, reads{0};
+};
+}  // namespace
+
+TEST(sensor_config_reports_results_outside_device_lock_with_apply_time) {
+    SlowDevice dev;
+    dev.read_us  = 0;
+    const std::uint32_t tick = osal::tick_ms();
+    dev.apply_us = static_cast<int>(3000 * tick);   // driver ghi cấu hình mất 3 tick (đồng hồ lượng tử theo tick)
+    msg::Topic<std::int32_t> topic;
+    SlowTask task("t", dev, topic, 100);
+    SlowConf conf(task, dev);
+    msg::EventBus bus;
+    ResultListener rl(task);
+    bus.subscribe(kConfigResult, &rl);
+    conf.notify_results(&bus, kConfigResult);
+
+    CHECK(core::is_ok(conf.configure(5)));
+    CHECK_EQ(rl.results.size(), 1u);
+    CHECK(rl.results[0].mode == svc::ApplyMode::Immediate && core::is_ok(rl.results[0].status));
+    CHECK(std::strcmp(rl.results[0].name, "t") == 0);
+    CHECK(rl.results[0].apply_ms >= 2 * tick && conf.max_apply_ms() >= 2 * tick && conf.last_apply_ms() >= 2 * tick);
+    dev.apply_us = 0;
+
+    CHECK(core::is_ok(conf.configure(6, svc::ApplyMode::NextSample)));
+    CHECK_EQ(rl.results.size(), 1u);   // chưa tới nhịp
+    task.sample(&osal::now_ms);
+    CHECK_EQ(rl.results.size(), 2u);
+    CHECK(rl.results[1].mode == svc::ApplyMode::NextSample && core::is_ok(rl.results[1].status));
+    CHECK_EQ(dev.value.load(), 6);
+
+    dev.fail_apply = true;
+    CHECK(core::is_ok(conf.configure(7, svc::ApplyMode::NextSample)));
+    task.sample(&osal::now_ms);
+    CHECK_EQ(rl.results.size(), 3u);
+    CHECK(rl.results[2].status == core::Status::Error);
+    CHECK_EQ(rl.locked_out.load(), 0);   // listener luôn lấy được khóa: không phát trong lúc giữ khóa
+}
+
+TEST(sensor_slicing_can_be_disabled_per_task) {
+    CountingDrdy dev;
+    msg::Topic<std::int32_t> topic;
+    svc::BlockingSensorTask<CountingDrdy, std::int32_t, &CountingDrdy::read> task("adc", dev, topic, 300);
+    svc::SensorConfigurator<CountingDrdy, int, &CountingDrdy::apply> conf(task, dev, 0, /*lock_timeout_ms*/ 50);
+    task.set_slicing(false);   // driver mà mỗi lần Read có tác dụng phụ: một lần Read cho cả timeout
+    CHECK(!task.slicing());
+    svc::SensorScheduler group;
+    group.add(&task);
+    CHECK(core::is_ok(group.start({"adc", osal::Priority::High, 2048, nullptr}, nullptr)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK_EQ(dev.reads.load(), 1);                                // không chia lát
+    CHECK(conf.configure(1) == core::Status::Busy);               // Immediate phải chờ cả timeout -> hết hạn
+    CHECK(core::is_ok(conf.configure(2, svc::ApplyMode::NextSample)));
+    dev.drdy.give();
+    CHECK(wait_until([&] { return dev.value.load() == 2; }, 500));   // nhịp kế tiếp: áp dụng
+    group.stop();
+    std::printf("    slicing off: %d Read calls for 2 samples (timeout 300 ms)\n", dev.reads.load());
+    CHECK(dev.reads.load() <= 3);
+}
+
+TEST(sensor_configurator_can_be_destroyed_while_sampling_runs) {
+    SlowDevice dev;
+    dev.read_us = 200;
+    msg::Topic<std::int32_t> topic;
+    SlowTask task("t", dev, topic, 1);
+    {   // yêu cầu còn treo khi bộ cấu hình bị hủy: không được áp dụng sau đó
+        SlowConf c(task, dev);
+        CHECK(core::is_ok(c.configure(9, svc::ApplyMode::NextSample)));
+    }
+    task.sample(&osal::now_ms);
+    CHECK(dev.value.load() != 9);
+    // Tạo / gửi / hủy liên tục trong khi luồng lấy mẫu chạy (ASan/TSan bắt dùng sau khi hủy)
+    msg::EventBus bus;
+    svc::SensorScheduler group;
+    group.add(&task);
+    CHECK(core::is_ok(group.start({"snsr", osal::Priority::High, 2048, nullptr}, nullptr)));
+    int applied = 0;
+    for (int i = 0; i < 100; ++i) {
+        SlowConf c(task, dev);
+        c.notify_results(&bus, kConfigResult);
+        c.configure(i, svc::ApplyMode::NextSample);
+        std::this_thread::sleep_for(std::chrono::microseconds(i % 2 == 0 ? 300 : 1500));
+        applied += static_cast<int>(c.applied());
+    }
+    group.stop();
+    std::printf("    configurator destroyed 100 times during sampling: %d requests applied before destruction\n",
+                applied);
+    CHECK(applied > (osal::tick_ms() == 1 ? 10 : 3));   // chu kỳ 1 ms = 1 tick trên tick thô
 }

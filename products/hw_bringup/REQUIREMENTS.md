@@ -173,6 +173,7 @@
 | 2026-11-19 | | Cập nhật theo main (PR #11, cấu hình cảm biến): không đổi code sản phẩm (IMU vẫn đọc qua `SensorScheduler` nhóm Blocking); mã framework của nhánh bị trùng được đánh số lại – SRC-21…25, DD-11/12, DEF-012…017, DEV-004…007. Không đổi yêu cầu. |
 | 2026-11-19 | | GNSS dùng được như cảm biến của framework: `device::NmeaFixParser` (Parser của `StreamSensorTask`, một fix mỗi epoch); `svc::GnssReceiver` dùng cùng bộ gom (bỏ luật 2 s theo đồng hồ: RMC ra fix khi chưa thấy GGA hoặc ≥ 2 RMC từ GGA cuối). Không đổi yêu cầu của sản phẩm. |
 | 2026-11-19 | | Bỏ `svc::GnssReceiver`: GNSS chỉ còn một đường – cảm biến của framework (`svc::SerialStreamPort` → `StreamSensorTask<NmeaFixParser>` → `Topic<GnssFix>`, thread `gnss`); lệnh/đổi baud do worker `gnss_tx` của `GnssBringup` ghi. +1 thread (21). Không đổi yêu cầu. |
+| 2026-11-25 | | Cập nhật theo main (PR #12…#17: tick RTOS, CI + giả lập, cảm biến nhiệt, runtime, SMP): HAL `linux_cpu` bỏ `<net/if.h>` (luật phân lớp mức include mới); mã framework của nhánh chuyển sang dải riêng 101+ (SRC-101…107, HAL-101…104, DEV-101…105, SVC-101…104, COMM-101/102, DD-101/102, DEF-101…107, PROD-101…103, VER-101/102, PLN-101/102, TGT-101, UTIL-101). Không đổi yêu cầu. |
 | | | |
 
 ---

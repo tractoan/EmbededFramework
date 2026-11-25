@@ -3,11 +3,12 @@
 #include "linux/gpio_uapi.hpp"
 
 #include <fcntl.h>
+#include <linux/if.h>   // struct ifreq (không dùng <net/if.h>: trùng tiền tố lớp net/ với luật phân lớp)
 #include <linux/if_packet.h>
+#include <linux/sockios.h>
 #include <linux/serial.h>
 #include <linux/synclink.h>
 #include <linux/tty.h>
-#include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/ioctl.h>
@@ -282,7 +283,9 @@ Status LinuxHdlc::open(const HdlcConfig& cfg) {
         sockaddr_ll sll{};
         sll.sll_family   = AF_PACKET;
         sll.sll_protocol = htons(ETH_P_ALL);
-        sll.sll_ifindex  = static_cast<int>(::if_nametoindex(target.c_str()));
+        ifreq ifr{};   // chỉ số giao diện qua SIOCGIFINDEX (= if_nametoindex)
+        std::strncpy(ifr.ifr_name, target.c_str(), IFNAMSIZ - 1);
+        sll.sll_ifindex = ::ioctl(fd, SIOCGIFINDEX, &ifr) == 0 ? ifr.ifr_ifindex : 0;
         if (sll.sll_ifindex == 0 || ::bind(fd, reinterpret_cast<sockaddr*>(&sll), sizeof(sll)) < 0) {
             warn("bind", target);
             ::close(fd);

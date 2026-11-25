@@ -1,6 +1,6 @@
 #pragma once
 // GPIO qua thanh ghi memory-mapped – dùng khi OS không có API GPIO chuẩn (QNX, bare-metal có MMU...).
-// Header-only, không phụ thuộc OS: phần ánh xạ địa chỉ vật lý do port OS làm (vd. mmap_device_memory
+// Header-only, không phụ thuộc OS (trừ khóa đọc-sửa-ghi: mutex pthread PI trên POSIX): phần ánh xạ địa chỉ vật lý do port OS làm (vd. mmap_device_memory
 // trên QNX), lớp này chỉ đọc/ghi thanh ghi qua con trỏ -> unit test được trên host với mảng thường.
 //
 // Mô hình thanh ghi (đủ cho phần lớn khối GPIO: Zynq/ZynqMP, i.MX, TI AM3/AM6, STM32MP...):
@@ -19,6 +19,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+
+#if defined(__unix__) || defined(__QNX__) || defined(__APPLE__)
+#include <pthread.h>
+#define EP_MMIO_PTHREAD_LOCK 1
+#endif
 
 #include "hal/gpio.hpp"
 
@@ -130,16 +135,45 @@ private:
     // Đọc-sửa-ghi: nhiều chân dùng chung một thanh ghi -> khóa chung trong tiến trình.
     // (Driver khác ngoài tiến trình dùng cùng bank thì không bảo vệ được – xem ghi chú tài liệu.)
     void modify(std::uint32_t offset, bool on) const {
-        while (lock().test_and_set(std::memory_order_acquire)) {
-        }
+        RmwLock::lock();
         const std::uint32_t v = reg(offset);
         reg(offset)           = on ? (v | mask()) : (v & ~mask());
-        lock().clear(std::memory_order_release);
+        RmwLock::unlock();
     }
-    static std::atomic_flag& lock() {
-        static std::atomic_flag f = ATOMIC_FLAG_INIT;
-        return f;
-    }
+#if defined(EP_MMIO_PTHREAD_LOCK)
+    // POSIX (Linux/QNX): mutex PRIO_INHERIT. Spinlock thì với SCHED_FIFO, thread priority cao quay mãi khi thread
+    // priority thấp CÙNG lõi đang giữ khóa (không bao giờ được chạy để nhả) – DEF-001.
+    struct RmwLock {
+        static pthread_mutex_t* get() {
+            static pthread_mutex_t* m = [] {
+                static pthread_mutex_t mx;
+                pthread_mutexattr_t a;
+                pthread_mutexattr_init(&a);
+                const bool pi = pthread_mutexattr_setprotocol(&a, PTHREAD_PRIO_INHERIT) == 0 &&
+                                pthread_mutex_init(&mx, &a) == 0;
+                pthread_mutexattr_destroy(&a);
+                if (!pi) pthread_mutex_init(&mx, nullptr);
+                return &mx;
+            }();
+            return m;
+        }
+        static void lock() { pthread_mutex_lock(get()); }
+        static void unlock() { pthread_mutex_unlock(get()); }
+    };
+#else
+    // Bare-metal: spinlock (vùng găng vài lệnh). Lõi đơn có ngắt dùng chung bank GPIO: thay bằng tắt ngắt.
+    struct RmwLock {
+        static std::atomic_flag& flag() {
+            static std::atomic_flag f = ATOMIC_FLAG_INIT;
+            return f;
+        }
+        static void lock() {
+            while (flag().test_and_set(std::memory_order_acquire)) {
+            }
+        }
+        static void unlock() { flag().clear(std::memory_order_release); }
+    };
+#endif
 
     volatile std::uint32_t* regs_ = nullptr;
     GpioSpec spec_{};

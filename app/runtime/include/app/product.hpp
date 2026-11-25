@@ -1,5 +1,6 @@
 #pragma once
 #include "app/module_manager.hpp"
+#include "app/system_context.hpp"
 #include "comm/link_manager.hpp"
 #include "hal/board.hpp"
 #include "services/output.hpp"
@@ -27,6 +28,7 @@ struct ProductSetup {
     comm::IByteStream& console;  // cổng console đã sẵn sàng
     TaskPlan& tasks;             // priority/stack của task framework
     svc::SensorHub& sensors;     // nhóm lấy mẫu cảm biến (SensorScheduler) – System khởi động/dừng
+    Devices& devices;            // thiết bị đã khởi tạo (nullptr = board không có): nguồn cho SensorTask
     svc::OutputHub& outputs;     // mọi output (Output<Cmd>: actuator, indicator; LED đã có sẵn) – an toàn, giám sát
 };
 

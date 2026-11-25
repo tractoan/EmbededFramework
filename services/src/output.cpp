@@ -8,7 +8,7 @@ namespace svc {
 namespace {
 constexpr const char* kTag          = "output";
 constexpr std::uint32_t kPollMs     = 50;   // ngủ tối đa mỗi lát để kịp thấy yêu cầu dừng
-constexpr int kIoLockTries          = 5;    // force_safe chờ khóa phần cứng tối đa ~5 ms (5 lần x 1 ms)
+constexpr std::uint32_t kIoLockWaitMs = 5;   // force_safe chờ khóa phần cứng tối đa ~5 ms
 constexpr std::uint32_t kMinStallMs = 20;
 
 std::uint32_t ms32(std::uint64_t t) { return static_cast<std::uint32_t>(t); }
@@ -75,15 +75,11 @@ void OutputBase::force_safe(SafeReason why) {
     const auto prev = static_cast<SafeReason>(reason_.exchange(static_cast<std::uint8_t>(why)));
     // Ghi an toàn NGAY (không chờ chu kỳ kế tiếp của thread riêng). Thread riêng có thể đang kẹt khi giữ khóa:
     // chỉ chờ ~5 ms; không lấy được thì cờ đã đặt – thread riêng sẽ tự ghi an toàn ở lần chạy kế tiếp.
-    // Thử không chờ + nghỉ 1 ms (thay vì try_lock có timeout): hành vi như nhau trên mọi OS, và
-    // ThreadSanitizer theo dõi được (TSan của GCC 13 không chặn pthread_mutex_clocklock của try_lock_for).
-    for (int attempt = 0; attempt < kIoLockTries; ++attempt) {
-        if (io_mtx_.try_lock(osal::kNoWait)) {
-            write_safe();
-            io_mtx_.unlock();
-            break;
-        }
-        osal::sleep_ms(1);
+    // Chờ THẬT trên mutex (không thử + ngủ): thread riêng đang giữ khóa được nâng priority (priority inheritance)
+    // nên thread priority trung bình không làm lỡ lần ghi an toàn này.
+    if (io_mtx_.try_lock(kIoLockWaitMs)) {
+        write_safe();
+        io_mtx_.unlock();
     }
     if (prev != why) {
         safe_events_.fetch_add(1);

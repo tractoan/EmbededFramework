@@ -36,6 +36,7 @@
 #include "osal/mutex.hpp"
 #include "osal/semaphore.hpp"
 #include "osal/thread.hpp"
+#include "osal/time.hpp"
 #include "services/periodic_schedule.hpp"
 
 #ifndef EP_CFG_MAX_SENSOR_TASKS
@@ -51,6 +52,27 @@ namespace evt {
 inline constexpr msg::EventId kSensorFault     = msg::evt::kServiceBase + 2;   // payload: svc::SensorStatusEvent
 inline constexpr msg::EventId kSensorRecovered = msg::evt::kServiceBase + 3;   // payload: svc::SensorStatusEvent
 }  // namespace evt
+
+// Payload của event báo mẫu mới (SensorTaskBase::notify_samples): giá trị nằm trên topic của task.
+struct SensorSampleEvent {
+    const char* name;         // tên task
+    std::uint32_t sequence;   // TopicStamp::sequence của mẫu vừa publish
+};
+
+// Cách áp dụng cấu hình (SensorConfigurator::configure):
+//   Immediate  – ghi thiết bị NGAY trên thread gọi (chờ khóa thiết bị có giới hạn), trả kết quả ghi.
+//   NextSample – chỉ GỬI yêu cầu, trả ngay (không chặn, không đụng thiết bị); luồng lấy mẫu ghi ở đầu lần lấy
+//                mẫu kế tiếp, ngay trước lần đọc. Nhiều yêu cầu trước nhịp: chỉ cái mới nhất được ghi.
+//                Kết quả: last_status() / applied() / failures() / pending().
+enum class ApplyMode : std::uint8_t { Immediate, NextSample };
+
+// Payload của event kết quả cấu hình (SensorConfigurator::notify_results).
+struct SensorConfigResult {
+    const char* name;      // tên task
+    core::Status status;   // kết quả Apply (Busy: không lấy được khóa thiết bị – chỉ Immediate)
+    ApplyMode mode;
+    std::uint16_t apply_ms;   // thời gian Apply của driver (ms, độ phân giải tick)
+};
 
 struct SensorStatusEvent {
     const char* name;          // tên task (chuỗi tĩnh, sống suốt chương trình)
@@ -79,33 +101,31 @@ class SensorScheduler;
 // tiếp, đang giữ khóa thiết bị.
 class IDeferredConfig {
 public:
-    virtual void apply_pending() = 0;
+    virtual void apply_pending() = 0;   // luồng lấy mẫu, ĐANG giữ khóa thiết bị
+    virtual void after_unlock() {}      // luồng lấy mẫu, SAU khi nhả khóa (vd. phát event kết quả)
 
 protected:
     ~IDeferredConfig() = default;
 };
 
-// Cách áp dụng cấu hình (SensorConfigurator::configure):
-//   Immediate  – ghi thiết bị NGAY trên thread gọi (chờ khóa thiết bị có giới hạn), trả kết quả ghi.
-//   NextSample – chỉ GỬI yêu cầu, trả ngay (không chặn, không đụng thiết bị); luồng lấy mẫu ghi ở đầu lần lấy
-//                mẫu kế tiếp, ngay trước lần đọc. Nhiều yêu cầu trước nhịp: chỉ cái mới nhất được ghi.
-//                Kết quả: last_status() / applied() / failures() / pending().
-enum class ApplyMode : std::uint8_t { Immediate, NextSample };
 
 // Nền chung của các adapter: KHÓA THIẾT BỊ, chu kỳ đổi được lúc chạy, bỏ mẫu sau khi đổi cấu hình.
 // Lấy mẫu và cấu hình (SensorConfigurator) không bao giờ chạm thiết bị cùng lúc: mỗi lần đọc giữ khóa,
-// cấu hình chen vào GIỮA hai lần đọc – không chờ nhịp lấy mẫu kế tiếp. Task chặn chờ theo lát kSliceMs
-// và nhả khóa giữa các lát -> cấu hình chờ tối đa ~kSliceMs.
+// cấu hình chen vào GIỮA hai lần đọc – không chờ nhịp lấy mẫu kế tiếp. Task chặn chờ theo lát slice_ms()
+// và nhả khóa giữa các lát -> cấu hình chờ tối đa ~một lát.
 class SensorTaskBase : public ISensorTask {
 public:
-    static constexpr std::uint32_t kSliceMs = 10;
+    static constexpr std::uint32_t kSliceMs = 10;   // lát chờ danh định; thực tế slice_ms() = max(kSliceMs, 2 tick)
+    static std::uint32_t slice_ms();
+    // Lần chờ wait_ms (bắt đầu start, kết thúc end) trả về SỚM hơn mức một tick: driver không biết chờ.
+    static bool returned_early(std::uint64_t start, std::uint64_t end, std::uint32_t wait_ms);
 
     std::uint32_t period_ms() const override { return period_.load(); }
     // Đổi chu kỳ (task chặn: timeout) – có hiệu lực NGAY: đánh thức scheduler để tính lại lịch.
     core::Status set_period_ms(std::uint32_t ms);
 
-    // Khóa thiết bị cho CẤU HÌNH, chờ tối đa timeout_ms (thử không chờ + nghỉ 1 ms: hành vi như nhau mọi OS,
-    // TSan theo dõi được). Công bằng hai chiều: bên đang chờ báo hiệu, bên vừa nhả khóa nhường một nhịp ngắn –
+    // Khóa thiết bị cho CẤU HÌNH, chờ tối đa timeout_ms – block thật trên mutex (priority inheritance của OS
+    // có tác dụng). Công bằng hai chiều: bên đang chờ báo hiệu, bên vừa nhả khóa nhường một nhịp ngắn –
     // task chặn không giành lại khóa ngay giữa hai lát khi có cấu hình chờ, và cấu hình liên tục không bỏ đói
     // việc lấy mẫu.
     bool lock_device(std::uint32_t timeout_ms);
@@ -119,13 +139,30 @@ public:
     void unbind_deferred(IDeferredConfig* c);
     void post_deferred() { deferred_pending_.store(true); }   // có yêu cầu mới: áp dụng ở lần lấy mẫu kế tiếp
 
+    // Báo MỖI mẫu đã publish bằng event `id` (payload SensorSampleEvent) trên EventBus của nhóm – để module
+    // nghiệp vụ xử lý từng mẫu đúng một lần trên thread của nó (không thăm dò topic, không lệch pha với tick).
+    // CHỈ cho cảm biến nhịp thấp (≲ 50 Hz): mỗi event đi qua hàng đợi của mọi listener (DD-04). Gọi trước start.
+    void notify_samples(msg::EventId id) {
+        sample_event_  = id;
+        notify_sample_ = true;
+    }
+
+    // Task chặn / dòng byte: chờ theo lát (mặc định) hay một lần cho cả timeout. Tắt chia lát cho driver mà mỗi
+    // lần gọi Read có tác dụng phụ (vd. kích một lần chuyển đổi rồi chờ kết quả): khi đó cấu hình Immediate chờ
+    // khóa tới hết timeout của task -> dùng ApplyMode::NextSample hoặc lock_timeout_ms ≥ timeout.
+    void set_slicing(bool on) { slicing_.store(on); }
+    bool slicing() const { return slicing_.load(); }
+
 protected:
     explicit SensorTaskBase(std::uint32_t period_ms) : period_(period_ms) {}
     // Khóa thiết bị cho một lần đọc / một lát chờ (RAII).
     class SamplingGuard {
     public:
         explicit SamplingGuard(SensorTaskBase& t) : t_(t) { t_.sampling_lock(); }
-        ~SamplingGuard() { t_.sampling_unlock(); }
+        ~SamplingGuard() {
+            t_.sampling_unlock();
+            t_.after_sampling();   // việc của cấu hình chờ nhịp cần làm NGOÀI khóa (event kết quả)
+        }
         SamplingGuard(const SamplingGuard&) = delete;
         SamplingGuard& operator=(const SamplingGuard&) = delete;
 
@@ -133,17 +170,28 @@ protected:
         SensorTaskBase& t_;
     };
     bool take_discard();   // true: mẫu này phải bỏ (đọc được nhưng không publish)
+    void sample_published(std::uint32_t sequence);   // adapter gọi sau mỗi lần publish lên topic
     // Đầu MỖI lần lấy mẫu (sample()), đang giữ khóa thiết bị: áp dụng cấu hình chờ nhịp nếu có.
     void run_deferred() {
         if (deferred_pending_.load() && deferred_pending_.exchange(false)) {
-            if (IDeferredConfig* d = deferred_.load()) d->apply_pending();
+            if (IDeferredConfig* d = deferred_.load()) {
+                d->apply_pending();
+                deferred_ran_ = true;
+            }
         }
+    }
+    // Chờ của một lát: cả phần còn lại nếu tắt chia lát
+    std::uint32_t wait_slice(std::uint32_t left) const {
+        if (!slicing_.load()) return left;
+        const std::uint32_t slice = slice_ms();
+        return left < slice ? left : slice;
     }
 
 private:
     void sampling_lock();
     void sampling_unlock();
-    osal::Mutex dev_mtx_;
+    void after_sampling();
+    osal::Mutex dev_mtx_{osal::MutexKind::PriorityInherit};   // configure() priority cao chờ luồng lấy mẫu
     std::atomic<std::uint32_t> config_waiting_{0};
     std::atomic<bool> sampler_waiting_{false};
     std::atomic<std::uint32_t> period_;
@@ -151,6 +199,12 @@ private:
     std::atomic<SensorScheduler*> owner_{nullptr};
     std::atomic<IDeferredConfig*> deferred_{nullptr};
     std::atomic<bool> deferred_pending_{false};
+    std::atomic<std::uint32_t> deferred_calls_{0};   // luồng lấy mẫu đang gọi vào bộ cấu hình (hủy an toàn)
+    bool deferred_ran_ = false;                       // chỉ luồng lấy mẫu
+    std::atomic<std::uint32_t> config_acquired_{0}, sampler_acquired_{0};   // đếm lần lấy khóa (nhường khóa)
+    std::atomic<bool> slicing_{true};
+    msg::EventId sample_event_ = 0;
+    bool notify_sample_        = false;
 };
 
 // Định kỳ: Read là method của Device (có thể là interface, vd. &device::ITemperatureSensor::read_deci_celsius).
@@ -169,7 +223,10 @@ public:
             run_deferred();
             st = (device_.*Read)(s);
         }
-        if (core::is_ok(st) && !take_discard()) out_.publish(s, clock());
+        if (core::is_ok(st) && !take_discard()) {
+            out_.publish(s, clock());
+            sample_published(out_.sequence());
+        }
         return st;
     }
 
@@ -180,7 +237,7 @@ private:
 };
 
 // Chặn: driver có hàm đọc chờ dữ liệu với timeout, vd. chờ semaphore do ISR DRDY give_from_isr().
-// Read trả Ok khi có mẫu, Timeout khi hết thời gian chờ. Gọi Read theo lát kSliceMs (nhả khóa giữa các lát).
+// Read trả Ok khi có mẫu, Timeout khi hết thời gian chờ. Gọi Read theo lát slice_ms() (nhả khóa giữa các lát).
 template <typename Device, typename Sample, core::Status (Device::*Read)(Sample&, std::uint32_t)>
 class BlockingSensorTask final : public SensorTaskBase {
 public:
@@ -194,7 +251,7 @@ public:
         for (bool first = true;; first = false) {
             const std::uint64_t now  = clock();
             const std::uint32_t left = now < deadline ? static_cast<std::uint32_t>(deadline - now) : 0u;
-            const std::uint32_t wait = left < kSliceMs ? left : kSliceMs;
+            const std::uint32_t wait = wait_slice(left);
             Sample s{};
             core::Status st;
             {
@@ -203,11 +260,14 @@ public:
                 st = (device_.*Read)(s, wait);
             }
             if (core::is_ok(st)) {
-                if (!take_discard()) out_.publish(s, clock());
+                if (!take_discard()) {
+                    out_.publish(s, clock());
+                    sample_published(out_.sequence());
+                }
                 return st;
             }
             if (st != core::Status::Timeout || left == 0 || clock() >= deadline) return st;   // lỗi thật / hết hạn
-            if (clock() < now + wait) return st;   // Timeout trả về SỚM: driver không chờ -> không quay bận
+            if (returned_early(now, clock(), wait)) return st;   // Timeout trả về SỚM: driver không chờ -> không quay bận
         }
     }
 
@@ -221,7 +281,7 @@ private:
 // Parser (thường ở lớp device: NMEA/UBX, SBUS/CRSF...) chỉ cần:  bool feed(std::uint8_t byte, Sample& out);
 //   trả true khi `out` vừa được điền một mẫu hoàn chỉnh; parser tự giữ trạng thái giữa các lần gọi
 //   (mẫu bị cắt ngang giữa hai lần đọc vẫn ghép đúng). Nhiều mẫu trong một lần đọc: publish từng mẫu.
-// Đọc theo lát kSliceMs, giữ khóa thiết bị (UART + parser) trong mỗi lát.
+// Đọc theo lát slice_ms(), giữ khóa thiết bị (UART + parser) trong mỗi lát.
 template <typename Parser, typename Sample>
 class StreamSensorTask final : public SensorTaskBase {
 public:
@@ -239,8 +299,9 @@ public:
         for (bool first = true; !got; first = false) {
             const std::uint64_t now  = clock();
             const std::uint32_t left = now < deadline ? static_cast<std::uint32_t>(deadline - now) : 0u;
-            const std::uint32_t wait = left < kSliceMs ? left : kSliceMs;
+            const std::uint32_t wait = wait_slice(left);
             std::size_t n;
+            bool published = false;
             {
                 SamplingGuard g(*this);
                 if (first) run_deferred();
@@ -249,16 +310,22 @@ public:
                 for (std::size_t i = 0; i < n; ++i) {
                     Sample s{};
                     if (parser_.feed(buf[i], s)) {
-                        if (!take_discard()) out_.publish(s, clock());
+                        if (!take_discard()) {
+                            out_.publish(s, clock());
+                            published = true;
+                        }
                         got = true;
                     }
                 }
             }
+            // Báo mẫu NGOÀI khóa thiết bị (listener có thể gọi configure() trên chính task này). Nhiều mẫu trong
+            // một lần đọc: báo một lần với mẫu mới nhất (topic chỉ giữ giá trị mới nhất).
+            if (published) sample_published(out_.sequence());
             bytes_ += static_cast<std::uint32_t>(n);
             if (got || left == 0) break;
             // 0 byte mà trả về SỚM hơn thời gian chờ: UART không chờ được (đóng/lỗi) -> dừng, không quay bận;
             // scheduler nghỉ phần còn lại của timeout.
-            if (n == 0 && clock() < now + wait) break;
+            if (n == 0 && returned_early(now, clock(), wait)) break;
         }
         return got ? core::Status::Ok : core::Status::Timeout;
     }
@@ -280,6 +347,10 @@ private:
 //     luôn rơi vào ĐÚNG ranh giới giữa hai mẫu. Trước khi scheduler chạy: áp dụng ở mẫu đầu tiên.
 // Thành công (cả hai cách): bỏ settle_samples mẫu kế tiếp (thời gian ổn định). Yêu cầu sau thắng yêu cầu trước:
 // một lần Immediate thành công hủy yêu cầu NextSample gửi TRƯỚC nó.
+// Thời gian Apply của driver được đo (last_apply_ms / max_apply_ms): NextSample chạy Apply trên luồng lấy mẫu –
+// Apply chậm (reset chip, self-test) làm trễ cả nhóm và tính vào overrun. notify_results(): phát event kết quả
+// (SensorConfigResult) sau mỗi lần áp dụng, NGOÀI khóa thiết bị – NextSample: trên luồng lấy mẫu, ngay sau lần
+// đọc đầu tiên với cấu hình mới.
 //   static svc::SensorConfigurator<device::Tmp102, device::Tmp102Config, &device::Tmp102::apply> tmp_cfg{task, tmp102};
 //   tmp_cfg.configure(cfg);                               // Ok / lỗi bus / Busy – đã nằm trên chip
 //   tmp_cfg.configure(cfg, svc::ApplyMode::NextSample);   // Ok = đã nhận; kết quả: last_status()
@@ -306,6 +377,13 @@ public:
     core::Status last_status() const { return static_cast<core::Status>(last_status_.load()); }   // lần ghi gần nhất
     std::uint32_t applied() const { return applied_.load(); }
     std::uint32_t failures() const { return failures_.load(); }
+    std::uint32_t last_apply_ms() const { return last_apply_ms_.load(); }
+    std::uint32_t max_apply_ms() const { return max_apply_ms_.load(); }
+    // Phát event `id` (payload SensorConfigResult) sau mỗi lần áp dụng (cả hai cách). Gọi trước khi dùng.
+    void notify_results(msg::EventBus* bus, msg::EventId id) {
+        bus_      = bus;
+        event_id_ = id;
+    }
 
 private:
     core::Status request(const Config& cfg) {
@@ -329,10 +407,13 @@ private:
         if (!task_.lock_device(lock_timeout_ms_)) {
             failures_.fetch_add(1);
             last_status_.store(static_cast<std::int8_t>(core::Status::Busy));
+            publish(core::Status::Busy, ApplyMode::Immediate, 0);
             return core::Status::Busy;   // thiết bị bận quá lâu (vd. driver kẹt)
         }
-        const core::Status st = finish((device_.*Apply)(cfg), cfg, my_seq);
+        std::uint32_t ms      = 0;
+        const core::Status st = finish(timed_apply(cfg, ms), cfg, my_seq);
         task_.unlock_device();
+        publish(st, ApplyMode::Immediate, ms);
         return st;
     }
 
@@ -347,7 +428,34 @@ private:
             seq          = pending_seq_;
             has_pending_ = false;
         }
-        finish((device_.*Apply)(cfg), cfg, seq);
+        std::uint32_t ms = 0;
+        deferred_status_ = finish(timed_apply(cfg, ms), cfg, seq);
+        deferred_ms_     = ms;
+        deferred_done_   = true;   // event phát trong after_unlock(), khi đã nhả khóa
+    }
+
+    void after_unlock() override {   // luồng lấy mẫu, ngoài khóa thiết bị
+        if (!deferred_done_) return;
+        deferred_done_ = false;
+        publish(deferred_status_, ApplyMode::NextSample, deferred_ms_);
+    }
+
+    core::Status timed_apply(const Config& cfg, std::uint32_t& ms) {
+        const std::uint64_t t0 = osal::now_ms();
+        const core::Status st  = (device_.*Apply)(cfg);
+        const std::uint64_t t1 = osal::now_ms();
+        ms                     = t1 > t0 ? static_cast<std::uint32_t>(t1 - t0) : 0u;
+        last_apply_ms_.store(ms);
+        std::uint32_t prev = max_apply_ms_.load();
+        while (ms > prev && !max_apply_ms_.compare_exchange_weak(prev, ms)) {
+        }
+        return st;
+    }
+
+    void publish(core::Status st, ApplyMode mode, std::uint32_t ms) {
+        if (bus_ == nullptr) return;
+        const SensorConfigResult r{task_.name(), st, mode, static_cast<std::uint16_t>(ms > 0xFFFFu ? 0xFFFFu : ms)};
+        bus_->publish(msg::Event::make(event_id_, r));
     }
 
     // Gọi khi đang giữ khóa thiết bị.
@@ -381,6 +489,13 @@ private:
     std::uint32_t pending_seq_ = 0;
     std::atomic<std::int8_t> last_status_{0};
     std::atomic<std::uint32_t> applied_{0}, failures_{0};
+    std::atomic<std::uint32_t> last_apply_ms_{0}, max_apply_ms_{0};
+    msg::EventBus* bus_   = nullptr;
+    msg::EventId event_id_ = 0;
+    // Kết quả NextSample chờ phát (chỉ luồng lấy mẫu ghi/đọc)
+    core::Status deferred_status_ = core::Status::Ok;
+    std::uint32_t deferred_ms_    = 0;
+    bool deferred_done_           = false;
 };
 
 struct SensorHealth {
@@ -421,6 +536,7 @@ public:
     bool running() const { return running_.load(); }
     // Nơi phát kSensorFault / kSensorRecovered khi dùng run_due() trực tiếp (start() tự gắn).
     void set_event_bus(msg::EventBus* bus) { bus_ = bus; }
+    msg::EventBus* event_bus() const { return bus_; }
 
     // Một vòng: nhóm định kỳ – chạy mọi task đến hạn (theo Config::clock), trả số ms tới hạn kế tiếp;
     // nhóm chặn – một lần sample() (chờ tối đa timeout của task), trả 0 (hoặc thời gian nghỉ nếu lỗi trả về sớm).

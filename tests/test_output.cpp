@@ -1,6 +1,7 @@
 // svc::Output<Cmd> / OutputHub: chế độ trực tiếp, thread riêng (servo PID nội bộ), arm, deadman,
 // phát hiện thread kẹt, giám sát bằng thread thật.
 #include <atomic>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -9,6 +10,8 @@
 #include "osal/memory.hpp"
 #include "osal/time.hpp"
 #include "services/output.hpp"
+#include "osal/time.hpp"
+#include "rt_inversion.hpp"
 #include "test_framework.hpp"
 
 namespace {
@@ -236,7 +239,8 @@ TEST(output_hub_supervisor_detects_stall_and_deadman_with_real_threads) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     CHECK(servo.reason() == svc::SafeReason::None && relay.pin.load() == 1);
-    CHECK(servo.status().updates > 20);
+    // Thread 2 ms: với tick thô (RTOS 100 Hz) chu kỳ thực tế là một tick.
+    CHECK(servo.status().updates > 40u / (osal::tick_ms() > 2 ? osal::tick_ms() : 2u));
     CHECK(wait_until([&] { return servo.reason() == svc::SafeReason::CommandTimeout; }, 500));
     CHECK(wait_until([&] { return relay.reason() == svc::SafeReason::CommandTimeout; }, 500));
     CHECK(servo.drive.load() == 0.0f && relay.pin.load() == 0);
@@ -316,4 +320,51 @@ TEST(output_classes_failsafe_and_stall_policy_differ) {
     CHECK(beacon.command({true}) == core::Status::Ok);
     hub.stop();
     CHECK(!beacon.lit.load() && motor.drive.load() == 0.0f);
+}
+
+TEST(output_force_safe_wins_priority_inversion) {
+#if defined(EP_TEST_HAVE_RT)
+    // Thread priority thấp đang ghi phần cứng (giữ khóa I/O, còn 2 ms CPU), thread trung bình chiếm CPU, failsafe
+    // priority cao gọi force_safe(): chờ khóa tối đa 5 ms – chỉ kịp nhờ priority inheritance.
+    struct SlowRelay final : public svc::Output<RelayCmd> {
+        SlowRelay() : Output("slow", Config{0, 0, 0, nullptr}) {}
+        std::function<void()> signal_;
+        std::atomic<int> pin{-1};
+        std::atomic<bool> safe_now{false};
+
+    private:
+        void on_command(const RelayCmd& c, std::uint64_t) override {
+            if (signal_) {
+                signal_();
+                rt::hold_work(2);
+            }
+            pin = c.on ? 1 : 0;
+        }
+        void write_safe() override {
+            pin      = 0;
+            safe_now = true;
+        }
+    };
+    SlowRelay relay;
+    relay.arm();
+    const rt::Result r = rt::run_inversion(
+        [&](auto signal) {
+            relay.signal_ = signal;
+            relay.command({true});
+        },
+        [&] {
+            relay.safe_now = false;
+            relay.force_safe(svc::SafeReason::CommandTimeout);
+            return relay.safe_now.load();   // đã ghi an toàn NGAY trong force_safe()
+        });
+    if (!r.ran) {
+        std::printf("    skipped: no SCHED_FIFO permission\n");
+        return;
+    }
+    std::printf("    priority inversion: force_safe() wrote safe state after %lu ms\n",
+                static_cast<unsigned long>(r.waited_ms));
+    CHECK(r.grabbed);
+#else
+    std::printf("    skipped: needs Linux + POSIX OSAL port\n");
+#endif
 }

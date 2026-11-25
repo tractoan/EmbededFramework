@@ -12,6 +12,7 @@
 //   static msg::PoolAllocator pools({&small, &medium, &large});
 //   msg::Buffer::set_default_allocator(&pools);
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <initializer_list>
 
@@ -25,47 +26,58 @@
 
 namespace msg {
 
-// Một pool các block cùng kích thước, danh sách rỗi liên kết ngay trong block trống.
-// KHÔNG tự khóa – được PoolAllocator bảo vệ.
+// Một pool các block cùng kích thước. Danh sách rỗi LOCK-FREE (DEF-005): stack chỉ số, đầu stack là một atomic
+// 32 bit {tag 16 bit | chỉ số 16 bit} – tag tăng mỗi lần đổi đầu, chống ABA; liên kết `next` nằm trong mảng
+// riêng (không nằm trong block: block vừa bị thread khác lấy đi có thể đang bị ghi dữ liệu). Nhiều lõi lấy/trả
+// block không khóa kernel, không tắt ngắt. Nền tảng không có atomic 32 bit lock-free (vd. Nios II không có lệnh
+// atomic) -> PoolAllocator bọc bằng vùng găng như trước. Tối đa 65534 block mỗi pool.
 class BlockPool : core::NonCopyable {
 public:
+#if defined(EP_BLOCKPOOL_LOCKED)   // ép dùng vùng găng (kiểm thử nhánh dành cho CPU không có atomic lock-free)
+    static constexpr bool kLockFree = false;
+#else
+    static constexpr bool kLockFree = std::atomic<std::uint32_t>::is_always_lock_free;
+#endif
+
     std::size_t block_size() const { return block_size_; }
     std::size_t count() const { return count_; }
     bool owns(const void* p) const;
 
     void* take();
     void give(void* p);
-    PoolStats stats() const { return PoolStats{block_size_, count_, used_, peak_, failures_}; }
-    void note_failure() { ++failures_; }
+    PoolStats stats() const {
+        return PoolStats{block_size_, count_, used_.load(), peak_.load(), failures_.load()};
+    }
+    void note_failure() { failures_.fetch_add(1); }
 
 protected:
-    BlockPool(std::uint8_t* storage, std::size_t block_size, std::size_t count)
-        : storage_(storage), block_size_(block_size), count_(count) {}
+    BlockPool(std::uint8_t* storage, std::atomic<std::uint16_t>* links, std::size_t block_size, std::size_t count)
+        : storage_(storage), links_(links), block_size_(block_size), count_(count) {}
     void format();   // xây danh sách rỗi – gọi từ constructor lớp con khi storage đã sẵn sàng
 
 private:
-    struct FreeNode {
-        FreeNode* next;
-    };
+    static constexpr std::uint16_t kNil = 0xFFFF;
     std::uint8_t* storage_;
+    std::atomic<std::uint16_t>* links_;   // links_[i] = block rỗi kế tiếp sau block i
     std::size_t block_size_;
     std::size_t count_;
-    FreeNode* free_      = nullptr;
-    std::size_t used_    = 0;
-    std::size_t peak_    = 0;
-    std::uint32_t failures_ = 0;
+    std::atomic<std::uint32_t> head_{kNil};   // (tag << 16) | chỉ số
+    std::atomic<std::size_t> used_{0};
+    std::atomic<std::size_t> peak_{0};
+    std::atomic<std::uint32_t> failures_{0};
 };
 
 template <std::size_t BlockSize, std::size_t Count>
 class StaticBlockPool final : public BlockPool {
     static_assert(BlockSize >= sizeof(void*) && BlockSize % 8 == 0, "BlockSize must be a multiple of 8");
-    static_assert(Count > 0, "Count must be > 0");
+    static_assert(Count > 0 && Count < 0xFFFF, "Count must be 1..65534");
 
 public:
-    StaticBlockPool() : BlockPool(storage_, BlockSize, Count) { format(); }
+    StaticBlockPool() : BlockPool(storage_, links_, BlockSize, Count) { format(); }
 
 private:
     alignas(8) std::uint8_t storage_[BlockSize * Count];
+    std::atomic<std::uint16_t> links_[Count];
 };
 
 class PoolAllocator final : public IBufferAllocator, private core::NonCopyable {

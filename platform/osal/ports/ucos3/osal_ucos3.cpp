@@ -14,6 +14,7 @@
 //   - Mọi object OSAL phải được tạo SAU OSInit() (target::init gọi OSInit đầu tiên).
 #include <cstdint>
 
+#include "osal/detail/ticks.hpp"
 #include "osal/memory.hpp"
 #include "osal/osal.hpp"
 
@@ -31,7 +32,7 @@ namespace {
 CPU_INT32U tick_rate() { return OSCfg_TickRate_Hz; }
 
 OS_TICK to_ticks(std::uint32_t ms) {
-    std::uint64_t t = (static_cast<std::uint64_t>(ms) * tick_rate() + 999u) / 1000u;
+    std::uint64_t t = detail::ms_to_ticks_ceil(ms, tick_rate());
     if (t == 0) t = 1;                      // 0 = chờ mãi -> tối thiểu 1 tick
     if (t > 0xFFFFFFFEu) t = 0xFFFFFFFEu;
     return static_cast<OS_TICK>(t);
@@ -54,7 +55,7 @@ CPU_CHAR* name_of(const char* n) { return reinterpret_cast<CPU_CHAR*>(const_cast
 }  // namespace
 
 // ----------------------------------------------------------------- Mutex
-Mutex::Mutex() {
+Mutex::Mutex(MutexKind) {
     OS_ERR err = OS_ERR_NONE;
     OSMutexCreate(&h_.mutex, name_of("osal_mutex"), &err);
 }
@@ -114,7 +115,7 @@ void Semaphore::give_from_isr() { give(); }   // OSSemPost gọi được từ I
 Thread::~Thread() { join(); }
 
 core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
-    if (started_ || entry == nullptr) return core::Status::InvalidArg;
+    if (started_ || entry == nullptr || !cpu_mask_valid(cfg.cpu_mask)) return core::Status::InvalidArg;
     const std::size_t n = cfg.stack_bytes / sizeof(CPU_STK);
     if (n < 64u) return core::Status::InvalidArg;
     const bool pooled = cfg.stack_mem == nullptr;
@@ -138,7 +139,7 @@ core::Status Thread::start(const ThreadConfig& cfg, Entry entry, void* arg) {
         return core::Status::Error;
     }
     started_ = true;
-    detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled});
+    detail::register_thread(this, ThreadInfo{cfg.name ? cfg.name : "ep", cfg.priority, cfg.stack_bytes, pooled, cfg.cpu_mask});
     return core::Status::Ok;
 }
 
@@ -176,8 +177,10 @@ std::uint64_t now_ms() {
         last  = t;
         ticks = high | t;
     }
-    return ticks * 1000u / tick_rate();
+    return detail::ticks_to_ms(ticks, tick_rate());
 }
+
+std::uint32_t tick_ms() { return detail::tick_period_ms(tick_rate()); }
 
 void sleep_ms(std::uint32_t ms) {
     if (ms == 0) {
@@ -196,6 +199,9 @@ void yield() {
     OSTimeDly(1u, OS_OPT_TIME_DLY, &err);
 #endif
 }
+
+// uC/OS-II/III: lõi đơn – mask chỉ được chứa lõi 0
+std::uint32_t cpu_count() { return 1u; }
 
 // ------------------------------------------------------- CriticalSection
 CriticalSection::CriticalSection() { state_.sr = CPU_SR_Save(); }
