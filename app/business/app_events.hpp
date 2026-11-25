@@ -13,6 +13,8 @@ inline constexpr EventId kSensorRecovered   = msg::evt::kAppBase + 3;   // (none
 inline constexpr EventId kAlarmStateChanged = msg::evt::kAppBase + 4;   // AlarmStateChanged
 inline constexpr EventId kAlarmAckRequest   = msg::evt::kAppBase + 5;   // (none)
 inline constexpr EventId kTemperatureBatch  = msg::evt::kAppBase + 6;   // TemperatureBatch + buffer: int16[count]
+// Mẫu thô mới trên topic của cảm biến nhiệt (SensorTaskBase::notify_samples) – payload svc::SensorSampleEvent
+inline constexpr EventId kTemperatureRaw    = msg::evt::kAppBase + 7;
 
 // Header inline của kTemperatureBatch; dữ liệu nằm trong Event::buffer:
 // `count` mẫu int16 (0.1 °C), theo thứ tự thời gian, cách nhau `period_ms`.

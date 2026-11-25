@@ -53,6 +53,13 @@ void SensorTaskBase::sampling_unlock() {
     if (config_waiting_.load() > 0) osal::sleep_ms(1);   // cho cấu hình đang chờ chen vào trước lát kế tiếp
 }
 
+void SensorTaskBase::sample_published(std::uint32_t sequence) {
+    if (!notify_sample_) return;
+    SensorScheduler* s = owner_.load();
+    msg::EventBus* bus = s != nullptr ? s->event_bus() : nullptr;
+    if (bus != nullptr) bus->publish(msg::Event::make(sample_event_, SensorSampleEvent{name(), sequence}));
+}
+
 bool SensorTaskBase::bind_deferred(IDeferredConfig* c) {
     IDeferredConfig* expected = nullptr;
     return deferred_.compare_exchange_strong(expected, c) || expected == c;

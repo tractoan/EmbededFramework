@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| Phiên bản tài liệu | 1.6 |
-| Ứng với code | `main` @ `95d25b8` (sau PR #12) + giả lập & CI trong repo (`tools/sim`, `tools/ci`, `.github/workflows/ci.yml`) |
-| Số test tự động | 110 test case (`tests/`) – 108 chạy trên host Linux; target QNX chạy 109; port RTOS trên kernel giả lập chạy 102 (thêm 2 test riêng QNX, không có test riêng Linux) |
+| Phiên bản tài liệu | 1.7 |
+| Ứng với code | `main` @ `62c0d71` (sau PR #13) + cảm biến nhiệt của sản phẩm chạy qua `SensorScheduler` |
+| Số test tự động | 114 test case (`tests/`) – 112 chạy trên host Linux; target QNX chạy 113; port RTOS trên kernel giả lập chạy 106 (thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -119,6 +119,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | SRC-20 | Thêm tùy chọn cấu hình **không cần ngay** mà chờ nhịp lấy mẫu |
 | SRC-21 | Rà soát nhược điểm: sửa (1) đổi ms → tick / đếm thời gian chờ sai trên RTOS tick thô, (2) chờ khóa kiểu "thử + ngủ" vô hiệu hóa priority inheritance |
 | SRC-22 | Rà soát nhược điểm #3: đưa các lớp giả lập / BSP stub vào repo và có CI chạy ma trận target – người khác chạy lại được |
+| SRC-23 | Rà soát nhược điểm #4: `TemperatureMonitor` không đọc I2C trên thread "app" – dùng `SensorScheduler` + `Topic` (DEF-008/009) |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -290,6 +291,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | SNS-021 | Task chặn / dòng byte: nhịp = lần `sample()` kế tiếp (có dữ liệu hoặc hết timeout), không phải lát 10 ms | SRC-20, DD-10 | `sensor_scheduler.hpp` | `sensor_config_next_sample_on_blocking_task_waits_for_the_next_sample_not_a_slice` (+ mutation) | `VER` |
 | SNS-022 | Chia lát theo tick: `slice_ms()` ≥ 2 tick; "driver trả về sớm" chỉ khi sớm hơn mức một tick (`returned_early`) – lần chờ N tick kết thúc ở ranh giới tick không bị coi là lỗi `Timeout` giả | SRC-21 | `sensor_scheduler.hpp/.cpp` | `sensor_slicing_is_tick_aware` (+ 2 mutation), cả bộ test ở tick 10/4 ms | `VER` |
 | SNS-023 | `configure()` chờ khóa thiết bị bằng cách block thật (priority inheritance): luồng lấy mẫu priority thấp đang giữ khóa được nâng priority; thời hạn đo theo thời gian | SRC-21, DD-11 | `sensor_scheduler.cpp` | `sensor_config_priority_inversion_is_bounded` (20 ms; cách cũ: `Busy` sau 300 ms), `sensor_config_busy_when_device_held_too_long_and_settle_discard` (hết hạn đúng 20 ms ở tick 1 ms, 18 ms ở tick 10 ms) | `VER` |
+| SNS-024 | Báo mẫu mới tùy chọn: `SensorTaskBase::notify_samples(id)` → sau mỗi lần publish phát event `id` (payload `SensorSampleEvent{name, sequence}`) trên EventBus của nhóm, để module xử lý từng mẫu đúng một lần trên thread của nó. Chỉ cho cảm biến nhịp thấp (DD-04); task dòng byte báo NGOÀI khóa thiết bị, một lần mỗi lần đọc | SRC-23 | `sensor_scheduler.hpp/.cpp` | `temperature_monitor_processes_each_sensor_sample_once` (+ 2 mutation) | `VER` |
 | SNS-018 | Nối tham số → cảm biến: `SensorParamBinding` (`kParamsLoaded` + `kParamChanged` trong dải id → `configure(cfg, mode)`), `SensorPeriodBinding` (chu kỳ theo tham số); listener trực tiếp. `Immediate`: chặn có giới hạn (`lock_timeout_ms` + thời gian `apply`) – chỉ nối thiết bị có `apply()` ngắn; `NextSample`: không chặn | SRC-19, SRC-20 | `services/include/services/sensor_param_binding.hpp` | `sensor_param_binding_applies_saved_and_changed_params_immediately`, `sensor_param_binding_next_sample_does_not_block_the_publisher` (0 ms khi thiết bị bận 200 ms) (+ mutation) | `VER` |
 
 ## 13. Output (bộ chấp hành & chỉ báo) – ACT
@@ -362,9 +364,9 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 
 | Mã | Yêu cầu | Nguồn | Hiện thực | Kiểm chứng | Trạng thái |
 |---|---|---|---|---|---|
-| PROD-001 | `thermo_pro`: TemperatureMonitor (500 ms, lọc 4, lô 20 mẫu), AlarmController (cảnh báo 60.0 °C, cao 75.0 °C, trễ 2.0 °C, chốt), StatsReporter (worker priority thấp); kênh console (CLI/Modbus), aux (Modbus/MAVLink/CLI), tcp 5760 (MAVLink/Modbus/CLI), udp 14550 (MAVLink); pool Buffer 64×16, 512×8, 2048×4; stack pool 24 KB | SRC-03, SRC-09, SRC-12 | `products/thermo_pro/` | Toàn bộ test (cấu hình mặc định), firmware mô phỏng, pty Modbus, MAVLink TCP | `VER` |
-| PROD-002 | `thermo_lite`: 2 module, chỉ CLI console, pool Buffer 128×4, stack pool 8 KB, tối đa 6 thread, log mức 2 | SRC-01 | `products/thermo_lite/` | Toàn bộ test với cấu hình lite | `VER` |
-| PROD-003 | Module nghiệp vụ tái sử dụng: `TemperatureMonitor` (chu kỳ, offset, cửa sổ lọc, ngưỡng lỗi, lô mẫu qua Buffer), `AlarmController` (Normal/Warning/Alarm/Fault, trễ, chốt, xác nhận, LED) | SRC-01 | `app/business/` | `alarm_thresholds_hysteresis_and_latch`, `alarm_runtime_reconfiguration_and_fault` | `VER` |
+| PROD-001 | `thermo_pro`: nhóm cảm biến `snsr_env` (TMP102, 500 ms, priority 13, 3 lỗi → fault) + TemperatureMonitor (lọc 4, lô 20 mẫu), AlarmController (cảnh báo 60.0 °C, cao 75.0 °C, trễ 2.0 °C, chốt), StatsReporter (worker priority thấp); kênh console (CLI/Modbus), aux (Modbus/MAVLink/CLI), tcp 5760 (MAVLink/Modbus/CLI), udp 14550 (MAVLink); pool Buffer 64×16, 512×8, 2048×4; stack pool 26 KB | SRC-03, SRC-09, SRC-12 | `products/thermo_pro/` | Toàn bộ test (cấu hình mặc định), firmware mô phỏng, pty Modbus, MAVLink TCP | `VER` |
+| PROD-002 | `thermo_lite`: 2 module + nhóm cảm biến `snsr` (2000 ms), chỉ CLI console, pool Buffer 128×4, stack pool 10 KB, tối đa 6 thread, log mức 2 | SRC-01 | `products/thermo_lite/` | Toàn bộ test với cấu hình lite | `VER` |
+| PROD-003 | Module nghiệp vụ tái sử dụng: `TemperatureMonitor` (KHÔNG đọc phần cứng: nhận mẫu từ `Topic` + `kTemperatureRaw`; chu kỳ `temp.period_ms` áp lên task cảm biến; offset, cửa sổ lọc, lô mẫu qua Buffer với timestamp lúc đọc; chuyển tiếp fault/recovered của đúng task), `AlarmController` (Normal/Warning/Alarm/Fault, trễ, chốt, xác nhận, LED). Nối cảm biến: `app::temperature_source()` | SRC-01, SRC-23 | `app/business/` | `alarm_thresholds_hysteresis_and_latch`, `alarm_runtime_reconfiguration_and_fault`, `test_temperature_monitor.cpp` (4 test, + 4 mutation) | `VER` |
 | PROD-004 | Tham số: `0x10xx` nhiệt độ, `0x11xx` cảnh báo, `0x0200 + i` `comm.<kênh>`, `0x8000+` riêng sản phẩm | SRC-01 | `app/business/app_params.hpp`, `link_manager.hpp` | Review | `RULE` |
 
 ## 19. Kiểm chứng – VER
@@ -397,8 +399,8 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-005 | `PoolAllocator` dùng `CriticalSection` toàn cục (FreeRTOS SMP: khóa kernel mọi lõi) | MSG-004, hiệu năng SMP | Khóa theo pool hoặc free-list lock-free | `DEF` |
 | DEF-006 | Luật "device không tạo thread" chưa được build ép buộc | ARCH-005 | Kiểm tra CMake: lỗi nếu `platform/device/` include `osal/thread.hpp` / `osal/osal.hpp` | `DEF` |
 | DEF-007 | Hàng đợi event của ModuleManager không có làn ưu tiên: quá tải thì event quan trọng (lỗi, cảnh báo) có thể bị bỏ | APP-002 | Hàng đợi riêng cho event ưu tiên | `DEF` |
-| DEF-008 | `TemperatureMonitor::on_tick` đọc I2C (chặn) trên thread "app" | APP-002 | Chuyển sang `SensorScheduler` + `Topic` | `DEF` |
-| DEF-009 | `Topic`/`SensorScheduler`/`Actuator` chưa được sản phẩm nào dùng (chỉ test) | SNS, ACT | Tích hợp vào sản phẩm (DEF-008) | `DEF` |
+| DEF-008 | ~~`TemperatureMonitor::on_tick` đọc I2C (chặn) trên thread "app"~~ – đã sửa: đọc trên thread nhóm cảm biến (PROD-003, SNS-024) | APP-002 | – | `VER` |
+| DEF-009 | `Topic`/`SensorScheduler` đã dùng trong cả hai sản phẩm; `Output` dùng qua LED (Indicator). Còn lại: loại Actuator và cấu hình cảm biến (`SensorConfigurator`) chưa có sản phẩm nào dùng – sản phẩm nhiệt không có bộ chấp hành | ACT, SNS-011 | Sản phẩm drone / mẫu có actuator | `DEF` |
 | DEF-010 | Không xóa được branch trên GitHub từ môi trường phát triển (proxy chặn) – branch `feature/*` cũ còn trên remote | Vận hành | Xóa thủ công; bật "Automatically delete head branches" | `DEF` |
 | DEF-011 | Nhường khóa thiết bị (SNS-013/014) dùng `sleep_ms(1)` = 1 tick: tick 10 ms (giả lập) → cấu hình chen vào task chặn mất 8 ms (1 ms ở tick 1 ms), cấu hình liên tục 100 ms còn 8 mẫu (21–23 ở tick 1 ms). Đúng và không bỏ đói, nhưng chậm hơn cần thiết; chưa đo trên RTOS thật | SNS-013/014, RTOS tick > 1 ms | Nhường bằng `yield`/sự kiện "đã lấy khóa" thay vì ngủ; đo trên target thật | `DEF` |
 | DEF-012 | Chống đảo priority kiểm chứng trên Linux (`SCHED_FIFO`, host + qemu-aarch64). Tick: port FreeRTOS/uC/OS chạy toàn bộ test trên kernel giả lập ở tick thô (VER-005) – nhưng kernel giả không có priority/preemption thật, chưa chạy trên kernel thật. Bản TSan chờ mutex theo `CLOCK_REALTIME` (chỉnh giờ làm lệch thời gian chờ) | OSAL-008…011 | Chạy `test_osal` trên board / QEMU system có FreeRTOS | `DEF` |
@@ -479,4 +481,5 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#10](https://github.com/tractoan/EmbededFramework/pull/10) | Gộp output: `Actuator` → `Output`, `OutputClass` Actuator/Indicator, LED là output, giám sát chỉ khi cần; `CommandOutput` → `CommandReply` | SRC-18, DD-08, ACT-001…014, SVC-003/006/007, APP-007 |
 | [#11](https://github.com/tractoan/EmbededFramework/pull/11) | Cấu hình cảm biến áp dụng ngay: khóa thiết bị theo task, `SensorConfigurator`, chờ theo lát cho task chặn, đổi chu kỳ ngay, settling; `kParamsLoaded`; `SensorParamBinding`; cấu hình TMP102; tùy chọn chờ nhịp `ApplyMode::NextSample` | SRC-19/20, DD-09/10, SNS-011…021, DEV-003, SVC-001 |
 | [#12](https://github.com/tractoan/EmbededFramework/pull/12) | Tick/thời gian chờ đúng trên RTOS (ms → tick làm tròn lên, `tick_ms()`, chia lát theo tick, giả lập tick trên POSIX); chống đảo priority khi chờ khóa (mutex POSIX PI, chờ block thật, PIP uC/OS-II tùy chọn) | SRC-21, DD-11, OSAL-008…012, SNS-013/022/023, ACT-015, DEF-003/011/012, VER-004/010/013 |
-| (PR này) | Giả lập & CI trong repo: kernel FreeRTOS/uC/OS-II/III giả lập có tick, lớp giả lập QNX, shim Nios II, stub BSP R5; `tools/ci/verify.sh`, `fetch_deps.sh`; GitHub Actions; R5 link đủ (đính chính TGT-004) | SRC-22, DD-12, OSAL-002, TGT-004, VER-004…006/012/014, DEF-012 |
+| [#13](https://github.com/tractoan/EmbededFramework/pull/13) | Giả lập & CI trong repo: kernel FreeRTOS/uC/OS-II/III giả lập có tick, lớp giả lập QNX, shim Nios II, stub BSP R5; `tools/ci/verify.sh`, `fetch_deps.sh`; GitHub Actions; R5 link đủ (đính chính TGT-004) | SRC-22, DD-12, OSAL-002, TGT-004, VER-004…006/012/014, DEF-012 |
+| (PR này) | Cảm biến nhiệt qua `SensorScheduler`: `TemperatureMonitor` không đọc phần cứng, `notify_samples`, `app::temperature_source()`, cả hai sản phẩm | SRC-23, SNS-024, PROD-001…003, DEF-008/009 |

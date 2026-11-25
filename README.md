@@ -297,6 +297,25 @@ Nhóm định kỳ theo **bus và nhịp**, không theo loại cảm biến: tas
 chậm đặt chung nhóm với IMU 1 kHz sẽ làm trễ IMU. Lịch định kỳ theo đồng hồ OSAL (1 ms); nhanh hơn 1 kHz hoặc
 jitter dưới 1 ms: dùng task **chặn** chờ ngắt DRDY.
 
+#### Module nghiệp vụ nhận dữ liệu cảm biến (ví dụ: `TemperatureMonitor`)
+
+Module nghiệp vụ **không đọc phần cứng**. Sản phẩm nối cảm biến vào một nhóm lấy mẫu (thread riêng, priority
+cao hơn "app") và đưa topic cho module:
+
+```cpp
+// product::setup(): đọc TMP102 trên thread "snsr_env", 500 ms, 3 lỗi liên tiếp -> sensor fault
+const auto src = app::temperature_source(s, {"snsr_env", osal::Priority::Realtime.lower(2), 2048, nullptr}, 500, 3);
+static app::TemperatureMonitor temperature(temp_cfg(), src);
+```
+
+- `task.notify_samples(events::kTemperatureRaw)`: mỗi mẫu publish lên topic kèm một event nhẹ → module xử lý
+  **từng mẫu đúng một lần** trên thread "app" (không thăm dò, không lệch pha giữa tick module và nhịp lấy mẫu).
+  Hàng đợi app dồn → mẫu giữa bị bỏ và đếm (`temp`: `missed=`). Chỉ cho cảm biến nhịp thấp (≲ 50 Hz); IMU/
+  dữ liệu nhanh: đọc `Topic` trực tiếp trong vòng điều khiển.
+- `temp.period_ms` áp lên task cảm biến (đổi ngay); lô `kTemperatureBatch` dùng timestamp **lúc đọc** cảm biến.
+- Lỗi đọc: `SensorScheduler` đếm, N lần liên tiếp → `svc::evt::kSensorFault`; module chuyển tiếp thành
+  `events::kSensorFault` (chỉ cho đúng task của nó). Chi tiết lỗi / thời gian đọc: `sys sensors`.
+
 #### Cấu hình cảm biến: áp dụng **ngay** hoặc **chờ nhịp** lấy mẫu
 
 ```cpp

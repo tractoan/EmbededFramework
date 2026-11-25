@@ -15,6 +15,7 @@ add_executable(ep_tests
   test_output.cpp
   test_led_output.cpp
   test_alarm_controller.cpp
+  test_temperature_monitor.cpp
   test_cli_protocol.cpp
   test_modbus.cpp
   test_link_manager.cpp
