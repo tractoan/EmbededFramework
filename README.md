@@ -899,6 +899,26 @@ tools/ci/fetch_deps.sh .deps && DEPS=.deps tools/ci/verify.sh r5 nios-opencores 
 Nhóm: `quick` (host asan tsan, mặc định), `sim`, `ci` (mọi job không cần BSP), `all`. Thiếu công cụ (vd.
 `qemu-aarch64`) thì job báo SKIP; `STRICT=1` (CI) coi SKIP là lỗi.
 
+### Trình biên dịch
+
+C++17, GCC **11 trở lên** (kiểm chứng: GCC 11.5 và 13.3 trên host; `aarch64-linux-gnu-g++-11`; `arm-none-eabi-gcc` 13.2).
+Dòng GCC 11 (11.2 của Arm GNU Toolchain 11.2 / Vitis-PetaLinux 2022) chạy trong CI. Chọn trình biên dịch:
+
+```bash
+CXX=g++-11 CC=gcc-11 cmake -S . -B build-gcc11
+```
+```bash
+cmake -S . -B build-a53 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-gnu.cmake -DEP_TARGET=zynqmp_a53_linux -DEP_CROSS_SUFFIX=-11
+```
+
+- **libstdc++ build thiếu hàm toán học C99** (`_GLIBCXX_USE_C99_MATH_TR1` không được định nghĩa – thư viện C của
+  toolchain thiếu một hàm trong nhóm): `<cmath>` không có `std::lround`, `std::round`, `std::isfinite`… Code của
+  framework không dùng các hàm đó – dùng `utils/fmath.hpp` (`utils::round_to_i32`, `utils::is_finite`). **Không**
+  tự `-D_GLIBCXX_USE_C99_MATH_TR1`: macro nội bộ của libstdc++, ép khai báo hàm mà thư viện C không có. Job CI
+  `no-c99-math` biên dịch toàn bộ với libstdc++ giả lập thiếu cờ (`tools/sim/no_c99_math`).
+- `osal::ThreadConfig` có constructor `constexpr` (cách viết `{"tên", prio, stack, nullptr}` giữ nguyên): GCC 11
+  cảnh báo nhầm `-Wuninitialized` khi copy aggregate tạm có trường lấy giá trị mặc định.
+
 ### Linux (mô phỏng phần cứng)
 
 ```bash

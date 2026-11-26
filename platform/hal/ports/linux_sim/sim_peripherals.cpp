@@ -1,5 +1,7 @@
 #include "sim_peripherals.hpp"
 
+#include "utils/fmath.hpp"
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -102,7 +104,7 @@ Status SimI2c::read(std::uint8_t addr, std::uint8_t* data, std::size_t len, std:
     if (addr != kTmp102Addr) return Status::Error;
     std::memset(data, 0, len);
     if (pointer_reg_ == 0x00 && len >= 2) {   // thanh ghi Temperature: 12-bit, 0.0625°C/LSB
-        const auto raw = static_cast<std::int16_t>(std::lround(temperature_c() * 16.0));
+        const auto raw = static_cast<std::int16_t>(utils::round_to_i64(temperature_c() * 16.0));
         const auto r12 = static_cast<std::uint16_t>(raw) & 0x0FFFu;
         data[0] = static_cast<std::uint8_t>(r12 >> 4);
         data[1] = static_cast<std::uint8_t>((r12 & 0x0Fu) << 4);

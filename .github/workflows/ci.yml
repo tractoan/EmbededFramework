@@ -27,8 +27,8 @@ jobs:
         include:
           - name: host + sanitizers
             jobs: host asan tsan
-          - name: product + coarse tick + locked pool
-            jobs: lite tick10 tick4 locked
+          - name: product + coarse tick + locked pool + no C99 math
+            jobs: lite tick10 tick4 locked no-c99-math
           - name: RTOS ports (simulated kernels)
             jobs: sim
           - name: QNX (shim) + Zynq A53 (qemu)
@@ -36,6 +36,13 @@ jobs:
             apt: g++-aarch64-linux-gnu qemu-user
           - name: priority inversion (SCHED_FIFO)
             jobs: rt
+          # GCC 11 (toolchain nhúng hay dùng 11.2: Arm GNU 11.2, Vitis/PetaLinux 2022): host, port RTOS, QNX, A53 cross
+          - name: GCC 11 (host, RTOS ports, QNX, A53 cross)
+            jobs: host tsan no-c99-math sim qnx a53
+            apt: g++-11 g++-11-aarch64-linux-gnu qemu-user
+            cxx: g++-11
+            cc: gcc-11
+            cross_suffix: "-11"
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
@@ -50,7 +57,11 @@ jobs:
         # GCC 13 TSan không chạy được với vm.mmap_rnd_bits mặc định cao của kernel 6.x
         run: sudo sysctl -w vm.mmap_rnd_bits=28
       - name: Verify
-        run: tools/ci/verify.sh ${{ matrix.jobs }}
+        run: |
+          # Trình biên dịch theo hàng ma trận (mặc định: g++ của runner)
+          if [ -n "${{ matrix.cxx }}" ]; then export CXX=${{ matrix.cxx }} CC=${{ matrix.cc }}; fi
+          if [ -n "${{ matrix.cross_suffix }}" ]; then export EP_CROSS_SUFFIX=${{ matrix.cross_suffix }}; fi
+          tools/ci/verify.sh ${{ matrix.jobs }}
         env:
           BUILD_ROOT: build-ci
           STRICT: "1"

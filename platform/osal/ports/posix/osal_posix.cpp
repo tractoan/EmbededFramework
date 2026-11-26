@@ -57,6 +57,20 @@ Clock::time_point wait_deadline(std::uint32_t timeout_ms) {
     return g_epoch + std::chrono::milliseconds((cur + n) * kTick);
 }
 
+// Chờ condition_variable tới deadline đơn điệu. Bản TSan: chờ theo system_clock (pthread_cond_timedwait) – libtsan
+// của GCC 11 không chặn pthread_cond_clockwait mà libstdc++ dùng cho steady_clock -> báo nhầm "double lock" /
+// "data race" bên trong condition_variable (cùng loại VER-010). Chỉnh giờ hệ thống làm lệch chờ – chỉ bản kiểm thử.
+template <typename Pred>
+bool cv_wait_until(std::condition_variable& cv, std::unique_lock<std::mutex>& lk, Clock::time_point deadline,
+                   Pred pred) {
+#if defined(EP_POSIX_TSAN)
+    const auto left = deadline - Clock::now();
+    return cv.wait_until(lk, std::chrono::system_clock::now() + left, pred);
+#else
+    return cv.wait_until(lk, deadline, pred);
+#endif
+}
+
 #if defined(EP_POSIX_PTHREAD_MUTEX)
 timespec to_timespec(std::chrono::nanoseconds since_epoch) {
     timespec ts{};
@@ -146,7 +160,7 @@ bool Semaphore::take(std::uint32_t timeout_ms) {
         h_.cv.wait(lk, available);
     } else if (timeout_ms == kNoWait) {
         if (!available()) return false;
-    } else if (!h_.cv.wait_until(lk, wait_deadline(timeout_ms), available)) {
+    } else if (!cv_wait_until(h_.cv, lk, wait_deadline(timeout_ms), available)) {
         return false;
     }
     --h_.count;

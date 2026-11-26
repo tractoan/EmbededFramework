@@ -5,6 +5,7 @@
 
 #include "osal/time.hpp"
 #include "services/logger.hpp"
+#include "utils/fmath.hpp"
 
 namespace mavlink {
 
@@ -121,8 +122,8 @@ void MavlinkV1Protocol::handle(const Frame& f) {
             if (i < 0) break;   // không có tham số này: không trả lời (theo param protocol)
             const svc::ParamDef* d = services_->params.at(static_cast<std::size_t>(i));
             const float v          = get_f32(p);
-            if (std::isfinite(v) && v >= -2147483520.0f && v <= 2147483520.0f) {
-                (void)services_->params.set(d->id, static_cast<std::int32_t>(std::lround(v)));
+            if (utils::is_finite(v) && v >= -2147483520.0f && v <= 2147483520.0f) {
+                (void)services_->params.set(d->id, utils::round_to_i32(v));
             }
             send_param(static_cast<std::size_t>(i));   // luôn trả lại giá trị HIỆN TẠI (kể cả khi bị từ chối)
             break;

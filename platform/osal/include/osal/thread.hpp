@@ -6,15 +6,24 @@
 
 namespace osal {
 
+// Constructor constexpr (thay cho aggregate có giá trị mặc định trong khai báo): GCC 11 cảnh báo nhầm
+// `-Wuninitialized` ("C.N is used uninitialized") khi copy aggregate tạm {"tên", prio, stack, nullptr} mà trường
+// không ghi (cpu_mask) lấy giá trị mặc định – lỗi với -Werror ở -O2/-O3. Cách viết của người dùng giữ nguyên:
+//   osal::ThreadConfig{"app", osal::Priority::High, 4096, nullptr}       // + tùy chọn cpu_mask ở cuối
 struct ThreadConfig {
-    const char* name     = "ep";
-    Priority priority    = Priority::Normal;
-    std::size_t stack_bytes = 2048;
-    void* stack_mem      = nullptr;   // != nullptr -> cấp phát tĩnh (khuyến nghị trên MCU)
+    constexpr ThreadConfig(const char* name_ = "ep", Priority priority_ = Priority::Normal,
+                           std::size_t stack_bytes_ = 2048, void* stack_mem_ = nullptr,
+                           std::uint32_t cpu_mask_ = 0) noexcept
+        : name(name_), priority(priority_), stack_bytes(stack_bytes_), stack_mem(stack_mem_), cpu_mask(cpu_mask_) {}
+
+    const char* name;
+    Priority priority;
+    std::size_t stack_bytes;
+    void* stack_mem;   // != nullptr -> cấp phát tĩnh (khuyến nghị trên MCU)
     // Lõi được phép chạy (SMP): bit i = lõi i; 0 = mọi lõi (mặc định). Linux/QNX: thread tự ghim trước khi chạy
     // entry; FreeRTOS SMP (configUSE_CORE_AFFINITY): xTaskCreateStaticAffinitySet; RTOS lõi đơn: chỉ nhận mask
     // chứa lõi 0. Mask có lõi không tồn tại (>= cpu_count()) -> start() trả InvalidArg, không tạo thread.
-    std::uint32_t cpu_mask = 0;
+    std::uint32_t cpu_mask;
 };
 
 // Số lõi CPU mà OSAL có thể lập lịch (≥ 1).

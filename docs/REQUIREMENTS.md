@@ -5,9 +5,9 @@
 
 | | |
 |---|---|
-| Phiên bản tài liệu | 1.10 |
-| Ứng với code | `main` @ `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện cấu hình cảm biến (PR #15) + runtime (PR #16) + SMP: CPU affinity, pool buffer lock-free, mutex PriorityInherit |
-| Số test tự động | 123 test case (`tests/`) – 121 chạy trên host Linux; target QNX chạy 122; port RTOS trên kernel giả lập chạy 115 (thêm 2 test riêng QNX, không có test riêng Linux) |
+| Phiên bản tài liệu | 1.11 |
+| Ứng với code | `main` @ `bb0cdf0` (sau PR #17) + hỗ trợ GCC 11 (libstdc++ không có hàm toán học C99) |
+| Số test tự động | 124 test case (`tests/`) – 122 chạy trên host Linux; target QNX chạy 123; port RTOS trên kernel giả lập chạy 116 (thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -123,6 +123,7 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | SRC-24 | Rà soát nhược điểm cấu hình cảm biến #3–#6: đo thời gian Apply, event kết quả cấu hình chờ nhịp, tắt chia lát theo task, hủy bộ cấu hình an toàn; nhường khóa không ngủ khi không cần (DEF-011) |
 | SRC-25 | Sửa nợ kỹ thuật runtime: lịch `on_tick` trôi, không có làn ưu tiên event, spinlock MMIO, luật phân lớp chưa ép ở mức include |
 | SRC-26 | SMP & OSAL: CPU affinity (DEF-004), pool buffer không khóa toàn cục (DEF-005), chọn mutex nhận PIP trên uC/OS-II theo loại thay vì thứ tự tạo (DEF-003) |
+| SRC-27 | Hỗ trợ g++ 11.2; libstdc++ của toolchain có thể không được build với `_GLIBCXX_USE_C99_MATH_TR1` |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -153,9 +154,10 @@ thành `DROP` và ghi lý do. Yêu cầu tách đôi thì giữ mã cũ cho ph�
 | ARCH-006 | Business không include `hal/*`, `osal_port_types.hpp`, header vendor; không tự tạo thread (dùng `ModuleWorker`) | SRC-01 | `app/business/` | Review | `RULE` |
 | ARCH-007 | `main.cpp` duy nhất cho mọi target/sản phẩm; target hiện thực `target::init / run / stop_requested` | SRC-04 | `main.cpp`, `platform/target/include/target/target.hpp` | Build mọi target | `VER` |
 | ARCH-008 | Chọn nền tảng lúc build: `EP_TARGET` (`cmake/targets/<t>.cmake`) đặt `EP_OSAL_PORT`, `EP_HAL_PORT`, `EP_HAL_COMMON` (danh sách), `EP_NET_PORT`; `EP_PRODUCT` chọn sản phẩm | SRC-01 | `CMakeLists.txt`, `cmake/targets/` | Build 7 target | `VER` |
-| ARCH-009 | C++17, `-fno-exceptions -fno-rtti`, `-Wall -Wextra` không warning trên mọi target | SRC-07 | `CMakeLists.txt` (`ep_options`) | Build `-Wall -Wextra` | `VER` |
+| ARCH-009 | C++17, `-fno-exceptions -fno-rtti`, `-Wall -Wextra` không warning trên mọi target; GCC ≥ 11 (CI: GCC 11 và 13, host + aarch64 cross) | SRC-07, SRC-27 | `CMakeLists.txt` (`ep_options`) | Build `-Wall -Wextra` | `VER` |
 | ARCH-010 | Đổi nền tảng (board/OS) không sửa `main.cpp`, services, app, product | SRC-01 | Toàn bộ | 7 target dùng chung code ứng dụng | `VER` |
 | ARCH-011 | Phân lớp ép ở mức `#include` (bổ sung mức link): core, utils, osal, hal, device, messaging, services, communication có danh sách tiền tố include bị cấm; vi phạm → FATAL_ERROR lúc configure, ghi rõ file + luật | SRC-25 | `cmake/ep_layer_check.cmake` | Cây hiện tại sạch; cài vi phạm device→`osal/thread.hpp`, hal→`services/` đều bị chặn | `VER` |
+| ARCH-012 | Không phụ thuộc phần C99 của `<cmath>` (`std::lround`, `std::round`, `std::isfinite`… chỉ có khi libstdc++ build với `_GLIBCXX_USE_C99_MATH[_TR1]`): `utils::round_to_i32/i64` (nửa ra xa 0, như `lround`), `utils::is_finite` (bit IEEE-754). Không tự định nghĩa macro nội bộ libstdc++ | SRC-27 | `utils/include/utils/fmath.hpp` | `utils_fmath_round_and_finite` (so khớp `std::lround` trên 400001 giá trị), job `no-c99-math` (libstdc++ giả lập thiếu cờ: code cũ lỗi `'lround' is not a member of 'std'`) | `VER` |
 
 ## 4. Bộ nhớ – MEM
 
@@ -393,11 +395,12 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | VER-007 | Kiểm thử chéo giao thức bằng client độc lập: Modbus master qua pty, trạm mặt đất MAVLink tối giản (thư viện chuẩn, đối chiếu định dạng với pymavlink) | COMM-004/005 | `VER` |
 | VER-008 | Fuzz chuỗi cấu hình GPIO (1 triệu chuỗi dưới ASan/UBSan) | HAL-006 | `VER` |
 | VER-009 | Mutation test thủ công: cài lỗi có chủ đích, test phải bắt. Kết quả: MMIO 7/7, `QnxI2c` 4/4, worker 3/3, sensor 7/7 + 6/6, actuator 10/10, output class + LED 6/6, PIO Nios II 5/5, flash 2/2 (+1 mutation tương đương), `FdUart` 1/1, cấu hình cảm biến 9/9 + chờ nhịp 10/10, tick + chống đảo priority 8/8 | Các tính năng mới | `VER` |
-| VER-010 | Giới hạn công cụ đã biết: TSan của GCC 13 không chặn `pthread_mutex_clocklock` (`try_lock_for`) → port POSIX dùng `pthread_mutex_timedlock` khi build TSan (OSAL-009); code **không** cần "thử + ngủ" nữa | VER-002 | `RULE` |
+| VER-010 | Giới hạn công cụ đã biết: TSan không chặn `pthread_mutex_clocklock` (GCC 13) và `pthread_cond_clockwait` (libtsan của GCC 11) → bản build TSan của port POSIX chờ mutex bằng `pthread_mutex_timedlock` và chờ condition variable theo `system_clock` (OSAL-009); không cần "thử + ngủ" | VER-002 | `RULE` |
 | VER-011 | Chưa kiểm chứng: CPU ARM thật (thứ tự bộ nhớ yếu), phần cứng thật mọi target, qcc, BSP Vitis hoàn chỉnh, toolchain STM32, `nios2-elf-gcc` + FPGA | – | `PLN` |
 | VER-012 | Kiểm chứng Nios II không có toolchain (`tools/sim/nios`, BSP tải bằng `fetch_deps.sh`; job `nios-opencores`, `nios-avalon`, `nios-run`): biên dịch bằng g++ host với header thật của BSP Nios II công khai (DECA: `system.h`, HAL, driver, uC/OS-II bản Nios; driver I2C Avalon từ `hal_altera`, OpenCores từ BSP công khai), builtin nios2 thay bằng stub; chạy firmware với kernel uC/OS-II giả lập + HAL giả (thanh ghi trong bộ nhớ, flash lưu file, TMP102 trên I2C OpenCores, JTAG UART = pty) | TGT-007, HAL-015 | `SIM` |
 | VER-013 | Test đảo priority thật (`tests/rt_inversion.hpp`): 3 thread `SCHED_FIFO` trên CPU 0 (giữ khóa 10 / quay CPU 20 / chờ 30); cần quyền `SCHED_FIFO`, không có thì in "skipped". Chạy được trên host và qemu-aarch64 | OSAL-009, SNS-023, ACT-015 | `VER` |
 | VER-014 | CI GitHub Actions: 5 job ma trận (host + sanitizer; sản phẩm + tick thô; port RTOS giả lập; QNX + A53; đảo priority bằng `sudo`) + 1 job BSP vendor (tải mã ở commit cố định, cache) | VER-004 | `VER` |
+| VER-015 | GCC 11: hàng CI riêng (host, TSan, `no-c99-math`, port RTOS giả lập, QNX, A53 cross bằng `aarch64-linux-gnu-g++-11`); `EP_CROSS_SUFFIX` chọn phiên bản cross-compiler. Kiểm chứng bằng GCC **11.5.0** (gói Ubuntu) – chưa chạy đúng 11.2.0 | SRC-27 | `SIM` |
 
 ## 20. Lỗi & nợ kỹ thuật đã biết – DEF
 
@@ -415,6 +418,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-010 | Không xóa được branch trên GitHub từ môi trường phát triển (proxy chặn) – branch `feature/*` cũ còn trên remote | Vận hành | Xóa thủ công; bật "Automatically delete head branches" | `DEF` |
 | DEF-011 | Nhường khóa thiết bị (SNS-013/014): nay thử `yield` trước, chỉ ngủ 1 tick khi bên chờ vẫn chưa lấy được khóa (bên chờ priority thấp hơn, mutex không trao quyền thẳng như FreeRTOS). Host: cấu hình task chặn 1 → 0 ms. Ở tick 10 ms cấu hình task chặn vẫn ~8 ms – đó là chờ hết LÁT hiện tại (lát = 2 tick), không phải nhường khóa. Còn lại: nhánh "ngủ 1 tick" không kiểm chứng được trên host (PI futex Linux trao quyền thẳng; kernel giả không có priority) – bỏ nhánh này test vẫn qua | SNS-013/014, RTOS tick > 1 ms | Nhường bằng `yield`/sự kiện "đã lấy khóa" thay vì ngủ; đo trên target thật | `DEF` |
 | DEF-012 | Chống đảo priority kiểm chứng trên Linux (`SCHED_FIFO`, host + qemu-aarch64). Tick: port FreeRTOS/uC/OS chạy toàn bộ test trên kernel giả lập ở tick thô (VER-005) – nhưng kernel giả không có priority/preemption thật, chưa chạy trên kernel thật. Bản TSan chờ mutex theo `CLOCK_REALTIME` (chỉnh giờ làm lệch thời gian chờ) | OSAL-008…011 | Chạy `test_osal` trên board / QEMU system có FreeRTOS | `DEF` |
+| DEF-013 | Chưa kiểm bằng đúng GCC 11.2.0 (chỉ 11.5.0 – cùng dòng 11, chỉ sửa lỗi) và chưa kiểm `arm-none-eabi` 11.2 cho R5 | SRC-27 | Chạy `tools/ci/verify.sh` với toolchain 11.2 thật của dự án | `DEF` |
 
 ## 21. Backlog – PLN
 
@@ -496,4 +500,5 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#14](https://github.com/tractoan/EmbededFramework/pull/14) | Cảm biến nhiệt qua `SensorScheduler`: `TemperatureMonitor` không đọc phần cứng, `notify_samples`, `app::temperature_source()`, cả hai sản phẩm | SRC-23, SNS-024, PROD-001…003, DEF-008/009 |
 | [#15](https://github.com/tractoan/EmbededFramework/pull/15) | Hoàn thiện cấu hình cảm biến: event kết quả + thời gian Apply, tắt chia lát, hủy an toàn, nhường khóa yield-trước | SRC-24, SNS-025…027, DEF-011 |
 | [#16](https://github.com/tractoan/EmbededFramework/pull/16) | Runtime: tick không trôi + overrun, làn ưu tiên event, mutex PI cho GPIO MMIO, kiểm tra phân lớp ở mức include | SRC-25, ARCH-005/011, APP-003/008, DEF-001/002/006/007 |
-| (PR này) | SMP & OSAL: CPU affinity mọi port, pool buffer lock-free, `MutexKind` + PIP uC/OS-II theo loại có thu hồi; kernel giả: FreeRTOS SMP, uC/OS-II PIP | SRC-26, OSAL-011/013/014, MSG-008, DEF-003/004/005 |
+| [#17](https://github.com/tractoan/EmbededFramework/pull/17) | SMP & OSAL: CPU affinity mọi port, pool buffer lock-free, `MutexKind` + PIP uC/OS-II theo loại có thu hồi; kernel giả: FreeRTOS SMP, uC/OS-II PIP | SRC-26, OSAL-011/013/014, MSG-008, DEF-003/004/005 |
+| (PR này) | GCC 11: bỏ phụ thuộc hàm toán học C99 của libstdc++ (`utils/fmath.hpp`), `ThreadConfig` constexpr (cảnh báo nhầm của GCC 11), TSan GCC 11; job `no-c99-math`, hàng CI GCC 11 | SRC-27, ARCH-009/012, VER-010/015, DEF-013 |

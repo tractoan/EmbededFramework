@@ -9,6 +9,7 @@
 #   tsan            ThreadSanitizer (0 cảnh báo)
 #   lite            sản phẩm thermo_lite
 #   tick10 tick4    port POSIX giả lập tick RTOS 10 ms / 4 ms (EP_POSIX_TICK_MS)
+#   no-c99-math     libstdc++ không có phần C99 của <cmath> (tools/sim/no_c99_math)
 #   locked          pool buffer dùng vùng găng (EP_BLOCKPOOL_LOCKED) – nhánh của CPU không có atomic lock-free
 #   rt              test đảo priority thật (SCHED_FIFO, cần root: chạy qua sudo nếu có)
 #   sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250
@@ -21,6 +22,7 @@
 #   nios-run        chạy firmware nios2_ucos2 trên host (uC/OS-II giả lập + HAL giả): lưu tham số, khởi động lại
 # Nhóm: quick = host asan tsan;  sim = các sim-*;  ci = mọi job không cần BSP;  all = ci + r5 + nios-*
 #
+# Trình biên dịch host: CXX / CC (vd. CXX=g++-11 CC=gcc-11); cross A53: EP_CROSS_SUFFIX (vd. -11).
 # Biến môi trường: BUILD_ROOT (mặc định build-ci), DEPS (mặc định .deps – thư mục của fetch_deps.sh),
 #   JOBS (số luồng build), STRICT=1: thiếu công cụ = FAIL thay vì SKIP.
 set -uo pipefail
@@ -92,6 +94,8 @@ job_asan() { test_job asan "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-
 job_lite() { test_job lite -DEP_PRODUCT=thermo_lite "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
 job_tick10() { test_job tick10 -DEP_POSIX_TICK_MS=10 "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
 job_tick4() { test_job tick4 -DEP_POSIX_TICK_MS=4 "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror"; }
+# libstdc++ giả lập build THIẾU _GLIBCXX_USE_C99_MATH[_TR1] (toolchain nhúng): code không dùng std::lround, std::isfinite...
+job_no-c99-math() { test_job no-c99-math "-DCMAKE_CXX_FLAGS=-I$ROOT/tools/sim/no_c99_math -Wall -Wextra -Werror"; }
 # Pool buffer dùng vùng găng thay cho free-list lock-free (nhánh của CPU không có atomic 32 bit lock-free)
 job_locked() { test_job locked "-DCMAKE_CXX_FLAGS=-DEP_BLOCKPOOL_LOCKED=1 -Wall -Wextra -Werror"; }
 
@@ -155,9 +159,11 @@ job_qnx() {
 }
 
 job_a53() {
-    need a53 aarch64-linux-gnu-g++ qemu-aarch64 || return
+    # EP_CROSS_SUFFIX (vd. -11): chọn phiên bản cross-compiler aarch64-linux-gnu-g++-11
+    need a53 "aarch64-linux-gnu-g++${EP_CROSS_SUFFIX:-}" qemu-aarch64 || return
     local d=$BUILD_ROOT/a53
     configure_build "$d" -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/aarch64-linux-gnu.cmake" \
+        ${EP_CROSS_SUFFIX:+-DEP_CROSS_SUFFIX=$EP_CROSS_SUFFIX} \
         -DEP_TARGET=zynqmp_a53_linux -DEP_BUILD_TESTS=ON "-DCMAKE_CXX_FLAGS=-Wall -Wextra -Werror" ||
         { result a53 FAIL "build failed (see $LOG)"; return; }
     local msg
@@ -248,7 +254,7 @@ job_nios-run() {
     fi
 }
 
-CI_JOBS="host asan tsan lite tick10 tick4 locked rt sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250 qnx a53"
+CI_JOBS="host asan tsan lite tick10 tick4 no-c99-math locked rt sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250 qnx a53"
 expand() {
     for a in "$@"; do
         case $a in
