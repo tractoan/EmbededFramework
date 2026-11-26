@@ -1,6 +1,5 @@
 #include "mavlink/mavlink_protocol.hpp"
 
-#include <cmath>
 #include <cstdio>
 
 #include "osal/time.hpp"

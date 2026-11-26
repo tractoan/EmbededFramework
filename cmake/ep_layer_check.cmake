@@ -47,3 +47,18 @@ ep_forbid_includes(services DIRS ${PROJECT_SOURCE_DIR}/services
   FORBID comm/ app/ mavlink/ modbus/ net/ REASON "services are below communication and app")
 ep_forbid_includes(communication DIRS ${PROJECT_SOURCE_DIR}/communication
   FORBID app/ REASON "protocols do not know business modules (mapping lives in the product)")
+
+# Code chạy trên target không include <cmath>/<math.h>: libstdc++ của toolchain nhúng có thể build thiếu phần C99
+# (`std::lround`...) hoặc <cmath> hỏng với libc của vendor (`'fabs' has not been declared in '::'`). Dùng
+# utils/fmath.hpp. Được phép: HAL mô phỏng / Linux / QNX (chạy trên OS đầy đủ), test, tools.
+ep_forbid_includes(no-cmath-on-target
+  DIRS ${PROJECT_SOURCE_DIR}/utils ${PROJECT_SOURCE_DIR}/platform/core ${PROJECT_SOURCE_DIR}/platform/osal
+       ${PROJECT_SOURCE_DIR}/platform/device ${PROJECT_SOURCE_DIR}/platform/target
+       ${PROJECT_SOURCE_DIR}/platform/hal/include ${PROJECT_SOURCE_DIR}/platform/hal/src
+       ${PROJECT_SOURCE_DIR}/platform/hal/ports/nios2 ${PROJECT_SOURCE_DIR}/platform/hal/ports/stm32f4
+       ${PROJECT_SOURCE_DIR}/platform/hal/ports/zynqmp_r5 ${PROJECT_SOURCE_DIR}/platform/hal/ports/common/flash
+       ${PROJECT_SOURCE_DIR}/platform/hal/ports/common/fdio ${PROJECT_SOURCE_DIR}/platform/hal/ports/common/mmio
+       ${PROJECT_SOURCE_DIR}/messaging ${PROJECT_SOURCE_DIR}/services ${PROJECT_SOURCE_DIR}/communication
+       ${PROJECT_SOURCE_DIR}/app ${PROJECT_SOURCE_DIR}/products
+  FORBID cmath math.h
+  REASON "target code must not depend on <cmath>; use utils/fmath.hpp")

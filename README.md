@@ -916,6 +916,11 @@ cmake -S . -B build-a53 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-gn
   framework không dùng các hàm đó – dùng `utils/fmath.hpp` (`utils::round_to_i32`, `utils::is_finite`). **Không**
   tự `-D_GLIBCXX_USE_C99_MATH_TR1`: macro nội bộ của libstdc++, ép khai báo hàm mà thư viện C không có. Job CI
   `no-c99-math` biên dịch toàn bộ với libstdc++ giả lập thiếu cờ (`tools/sim/no_c99_math`).
+- **Code chạy trên target không include `<cmath>` / `<math.h>`** (luật `no-cmath-on-target` trong
+  `cmake/ep_layer_check.cmake` – vi phạm là lỗi CMake). Với libc của một số vendor, chính `<cmath>` của libstdc++
+  không biên dịch được, vd. `cmath:237:11: error: 'fabs' has not been declared in '::'` (`math.h` tìm thấy không
+  khai báo `fabs`, chỉ có macro/builtin, hoặc include guard của `math.h` bị header khác định nghĩa trước). Chỉ HAL
+  mô phỏng / Linux / QNX và test được dùng `<cmath>`.
 - `osal::ThreadConfig` có constructor `constexpr` (cách viết `{"tên", prio, stack, nullptr}` giữ nguyên): GCC 11
   cảnh báo nhầm `-Wuninitialized` khi copy aggregate tạm có trường lấy giá trị mặc định.
 
