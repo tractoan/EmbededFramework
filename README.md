@@ -1036,7 +1036,10 @@ cmake -B build-r5 -DEP_TARGET=zynqmp_r5_freertos \
 cmake --build build-r5 -j                 # -> firmware.elf: nạp bằng XSCT/JTAG hoặc đóng vào BOOT.BIN
 ```
 Gán ngoại vi khác mặc định bằng `-DEP_XILINX_DEFINES="EP_ZYNQMP_R5_CONSOLE_UART=0;EP_ZYNQMP_R5_EEPROM_ENABLE=0"`
-(danh sách macro ở đầu `platform/hal/ports/zynqmp_r5/zynqmp_r5_board.cpp`). BSP theo flow System Device Tree
+(danh sách macro ở đầu `platform/hal/ports/zynqmp_r5/zynqmp_r5_board.cpp`).
+EEPROM tham số: `EP_ZYNQMP_R5_EEPROM_ADDR` (0 = tắt), `_SIZE`, `_PAGE` (≤ 64), `_ADDR_BYTES`, `EP_ZYNQMP_R5_I2C_MUX_ADDR`,
+`EP_ZYNQMP_R5_EEPROM_MUX_MASK`; chỉ dùng một **vùng** của chip cho tham số (phần còn lại không bị xóa):
+`EP_ZYNQMP_R5_EEPROM_PARAM_OFFSET=4096;EP_ZYNQMP_R5_EEPROM_PARAM_SIZE=1024`. BSP theo flow System Device Tree
 (Vitis Unified IDE): thêm `-DEP_XILINX_SDT=ON` (driver tra cứu theo `XPAR_*_BASEADDR` thay vì `DEVICE_ID`).
 Dùng Arm GNU Toolchain thay toolchain của Vitis: `-DEP_ARMR5_PREFIX=arm-none-eabi-`.
 

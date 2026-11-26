@@ -133,6 +133,7 @@ Mã do nhánh `claude/vibrant-dirac-qrpici` (sản phẩm `hw_bringup`) thêm d�
 | SRC-106 | GNSS dùng được như một cảm biến của `SensorScheduler` (chỉ đọc): parser gom fix theo dạng `StreamSensorTask` |
 | SRC-107 | Bỏ `GnssReceiver`: GNSS chỉ một đường qua cơ chế cảm biến của framework; cổng do `SerialPortBank` quản lý đọc qua adapter `IUart`; lệnh tới máy thu do worker của nghiệp vụ ghi |
 | SRC-108 | `hw_bringup` dùng **MAVLink v1**; hỗ trợ kiểu bản tin do công cụ **mavgen** sinh (dialect của sản phẩm trên giao thức v1 của framework) |
+| SRC-109 | Lưu tham số chỉ trong một vùng của EEPROM (vd. từ địa chỉ 4096), không đụng phần còn lại của chip |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -242,6 +243,7 @@ Macro cấu hình hiện có (mặc định): `EP_CFG_MAX_EVENT_SUBSCRIBERS` 16 
 | HAL-102 | Port `linux_cpu` (CPU Linux của bo bring-up): tty termios + RS485 (`:rs485`, `:rs485-echo` qua `TIOCSRS485`), GPIO chardev (bias, active-low), HDLC qua SyncLink (`MGSL_IOCSPARAMS` + `N_HDLC`), `nhdlc:`, `chardev:`, `packet:` (AF_PACKET); ánh xạ thiết bị bằng `EP_BOARD_CONF` / `EP_SERIAL<i>`…; thiết bị vắng chỉ cảnh báo | SRC-101 | `platform/hal/ports/linux_cpu/` | Serial qua pty (VER-102); GPIO/HDLC chưa chạy thiết bị thật | `SIM` |
 | HAL-103 | GPIO chardev tương thích header/kernel cũ: có `GPIO_V2_GET_LINE_IOCTL` → v2 (mức output đặt ngay khi xin line; kernel trả `ENOTTY` → lùi v1 lúc chạy); chỉ có v1 → `GPIOHANDLE_*` (bias khi header ≥ 5.5); ép v1 bằng `EP_GPIO_UAPI_V1_ONLY` | SRC-104 | `platform/hal/ports/common/linux/gpio_uapi.hpp` (dùng bởi `GpioLine`, `LinuxGpio`) | Build `linux_cpu` với `linux/gpio.h` đã xóa phần v2 (code cũ tái hiện lỗi, code mới sạch + toàn bộ test); build ép v1 + test; chưa chạy chip GPIO thật | `CMP` |
 | HAL-104 | Phần cứng bring-up mô phỏng trong `linux_sim`: 12 serial (`EP_SIM_SERIAL<i>` = `udp:` / `gnss[:ms]` / `loop` / `broken` / `silent`), máy thu GNSS giả (GGA+RMC, trả lời lệnh, đổi baud), DI nối vòng DO (`EP_SIM_DI_STUCK`), 2 IMU HDLC 400/100 Hz (`EP_SIM_IMU_OFF`); bộ đệm cố định (không heap lúc chạy) | SRC-101 | `platform/hal/ports/linux_sim/sim_bringup.*` | Firmware `hw_bringup` mô phỏng (ASan/TSan) + công cụ GCS | `IMP` |
+| HAL-105 | EEPROM 24Cxx của board `zynqmp_r5`: vùng tham số cấu hình được (`EP_ZYNQMP_R5_EEPROM_PARAM_OFFSET` / `_PARAM_SIZE`, mặc định cả chip) – `ParamStore` chỉ thấy, chỉ xóa vùng này; kiểm tra lúc biên dịch: vùng nằm trong chip, `EEPROM_PAGE` 1..64, `ADDR_BYTES` 1/2 | SRC-109, DEF-110 | `platform/hal/ports/zynqmp_r5/zynqmp_r5_board.cpp` | Biên dịch R5 (arm-none-eabi 13.2 + BSP của `fetch_deps.sh`, 0 cảnh báo); `static_assert` bắt cấu hình sai | `CMP` |
 
 ## 8. Device – DEV
 
@@ -460,6 +462,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-106 | ~~Hai codec MAVLink (v1 và v2) trùng phần khung/CRC/param~~ – hết: bỏ v2 (SRC-108) | COMM-005, COMM-101 | – | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 | DEF-107 | Test `mavlink_gcs_link_supervision_and_probe` trộn mốc thời gian cố định (`poll(100 + …)`) với dấu thời gian thật (`osal::now_ms()` lúc nhận HEARTBEAT) → hỏng khi các test trước chạy lâu hơn ~3 s | VER-001 | Dùng `osal::now_ms()` làm mốc | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 | DEF-108 | Mã v2 cũ của nhánh đặt `SERIAL_CONTROL_DEV_GPS1 = 1` (đúng là 2; 1 = TELEM2) → GUI dùng enum chuẩn không gửi được lệnh GNSS | COMM-102 | Lấy enum từ mã mavgen (COMM-104) | **Đã sửa** trên nhánh hw_bringup (`VER`) |
+| DEF-110 | EEPROM `zynqmp_r5`: `param save` xóa (ghi 0xFF) **toàn bộ chip** – mất dữ liệu khác trên EEPROM; `EEPROM_PAGE` > 64 tràn bộ đệm ghi 66 byte trên stack | HAL-105 | Vùng tham số + `static_assert` | **Đã sửa** trên nhánh hw_bringup (`CMP`) |
 
 ## 21. Backlog – PLN
 
