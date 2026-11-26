@@ -49,6 +49,7 @@
 | SER-07 | Chu kỳ và thời gian chờ loopback cấu hình được lúc chạy. | `ser.period_ms` = 200, `ser.timeout_ms` = 50 | Đã làm |
 | SER-08 | Hỗ trợ RS485 2 dây: tự nghe lại (echo) hoặc nối chéo từng cặp cổng. | không cặp nào; giắc TX→RX từng cổng | Đã làm |
 | SER-09 | Báo người vận hành khi một cổng đổi PASS ↔ FAIL, chống báo dồn dập khi cổng chập chờn. | tối đa 1 thông báo / 5 s / cổng | Đã làm |
+| SER-10 | Board mà nhiều cổng dùng chung MỘT UART qua bộ chọn kênh (Zynq R5: PS UART0 + core mux): thử loopback lần lượt từng cổng; cổng GNSS (Stream) giữ kênh khi có máy thu, các cổng khác ngừng thử. | mỗi lần thử: chọn kênh → bỏ byte cũ → gửi → chờ phản hồi | Đã làm |
 | SER-10 | _(thêm yêu cầu mới ở đây)_ | | |
 
 **Cần điền:** cổng nào là RS232, cổng nào RS485 (2 dây / 4 dây), tên thiết bị Linux tương ứng → mục 7.
@@ -175,6 +176,7 @@
 | 2026-11-19 | | Bỏ `svc::GnssReceiver`: GNSS chỉ còn một đường – cảm biến của framework (`svc::SerialStreamPort` → `StreamSensorTask<NmeaFixParser>` → `Topic<GnssFix>`, thread `gnss`); lệnh/đổi baud do worker `gnss_tx` của `GnssBringup` ghi. +1 thread (21). Không đổi yêu cầu. |
 | 2026-11-25 | | Cập nhật theo main (PR #12…#17: tick RTOS, CI + giả lập, cảm biến nhiệt, runtime, SMP): HAL `linux_cpu` bỏ `<net/if.h>` (luật phân lớp mức include mới); mã framework của nhánh chuyển sang dải riêng 101+ (SRC-101…107, HAL-101…104, DEV-101…105, SVC-101…104, COMM-101/102, DD-101/102, DEF-101…107, PROD-101…103, VER-101/102, PLN-101/102, TGT-101, UTIL-101). Không đổi yêu cầu. |
 | 2026-11-25 | | MAV-01, MAV-02: chuyển sang **MAVLink v1** của framework; bản tin riêng đổi ID 62000–62005 → 180–185 (v1: msgid 8 bit), `IO_STATUS.output_state` thành trường thường (v1 không có trường mở rộng); firmware dùng kiểu bản tin do mavgen sinh. Sửa `SERIAL_CONTROL` device GPS1 = 2 (trước đây gửi/nhận 1 = TELEM2). GUI cũ (v2) phải sinh lại mã từ `bringup.xml`. |
+| 2026-11-26 | | SER-10: port Zynq UltraScale+ R5 (FreeRTOS) cho bring-up – 12 serial = PS UART0 + core mux (AXI, giá trị = số kênh), cổng GUI = AXI UART Lite (cổng logic 4), DI/DO = EMIO (15 in / 19 out), 2 IMU = core giải mã HDLC (AXI-Lite + ngắt, bản đồ thanh ghi đề xuất `imu_core_regs.hpp`). Chọn cổng GUI/GNSS lúc build: `EP_BRINGUP_GCS_PORT` / `EP_BRINGUP_GNSS_PORT`. |
 | | | |
 
 ---

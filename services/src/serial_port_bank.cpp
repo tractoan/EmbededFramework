@@ -47,8 +47,23 @@ void SerialPortBank::make_test_frame(std::uint8_t port, std::uint8_t seq, std::u
 core::Status SerialPortBank::add(const PortConfig& cfg) {
     if (running_) return core::Status::Busy;
     if (count_ >= ports_.size()) return core::Status::NoMemory;
+    MuxGroup* group = nullptr;
+    if (cfg.mux != nullptr) {
+        if (cfg.uart == nullptr || cfg.mux_channel >= cfg.mux->channels()) return core::Status::InvalidArg;
+        for (std::size_t g = 0; g < group_count_ && group == nullptr; ++g) {
+            if (groups_[g].mux == cfg.mux) group = &groups_[g];
+        }
+        if (group == nullptr) {
+            if (group_count_ >= groups_.size()) return core::Status::NoMemory;
+            group       = &groups_[group_count_++];
+            group->mux  = cfg.mux;
+            group->uart = cfg.uart;
+        }
+        if (group->uart != cfg.uart) return core::Status::InvalidArg;   // cùng mux phải cùng UART
+    }
     Port& p  = ports_[count_];
     p.bank   = this;
+    p.group  = group;
     p.index  = static_cast<std::uint8_t>(count_);
     p.cfg    = cfg;
     p.mode   = cfg.mode;
@@ -79,13 +94,15 @@ SerialPortStats SerialPortBank::stats(std::size_t port) const {
     s.baudrate   = p.baud.load();
     s.last_rx_ms = p.last_rx_ms.load();
     s.peer       = p.cfg.peer;
+    s.skipped    = p.skipped.load();
+    s.muxed      = p.group != nullptr;
     return s;
 }
 
 void SerialPortBank::reset_counters(std::size_t port) {
     if (port >= count_) return;
     Port& p = ports_[port];
-    p.pass = p.fail = p.tx_bytes = p.rx_bytes = p.overflow = 0;
+    p.pass = p.fail = p.tx_bytes = p.rx_bytes = p.overflow = p.skipped = 0;
     p.last = LoopResult::None;
 }
 
@@ -93,6 +110,7 @@ std::size_t SerialPortBank::write(std::size_t port, const std::uint8_t* data, st
     if (port >= count_ || data == nullptr) return 0;
     Port& p = ports_[port];
     if (p.mode.load() != SerialMode::Stream || p.cfg.uart == nullptr) return 0;
+    if (p.group != nullptr && p.group->pinned.load() != static_cast<int>(p.index)) return 0;   // mux chưa ở kênh này
     const std::size_t n = p.cfg.uart->write(data, len, 100);
     p.tx_bytes.fetch_add(static_cast<std::uint32_t>(n));
     return n;
@@ -187,9 +205,94 @@ void SerialPortBank::Port::stream_once() {
     }
 }
 
+// ------------------------------------------------------------ cổng sau mux
+bool SerialPortBank::Port::mux_acquire() {
+    while (bank->running_) {
+        if (group->mtx.try_lock(50)) return true;   // chờ có hạn: stop() luôn dừng được thread
+    }
+    return false;
+}
+
+bool SerialPortBank::Port::mux_prepare() {
+    if (const std::uint32_t b = baud_request.exchange(0)) cfg.uart_cfg.baudrate = b;
+    if (group->selected != static_cast<int>(cfg.mux_channel)) {
+        if (!core::is_ok(group->mux->select(cfg.mux_channel))) return false;
+        group->selected = cfg.mux_channel;
+    }
+    if (!group->is_open || group->baud != cfg.uart_cfg.baudrate) {   // UART chung: baud theo cổng đang dùng
+        const std::uint64_t now = osal::now_ms();
+        if (now < retry_open_ms) return false;
+        if (group->is_open) group->uart->close();
+        group->is_open = core::is_ok(group->uart->open(cfg.uart_cfg));
+        if (!group->is_open) {
+            retry_open_ms = now + 1000;
+            return false;
+        }
+        group->baud = cfg.uart_cfg.baudrate;
+    }
+    is_open = true;
+    baud    = cfg.uart_cfg.baudrate;
+    return true;
+}
+
+void SerialPortBank::Port::run_muxed(SerialMode m) {
+    const int me = static_cast<int>(index);
+    if (m != SerialMode::Stream && group->pinned.load() == me) {   // rời Stream: nhả kênh cho các cổng khác
+        if (!mux_acquire()) return;
+        group->pinned = -1;
+        group->mtx.unlock();
+    }
+    if (m == SerialMode::Stream) {
+        if (group->pinned.load() != me) {   // ghim mux (giao dịch loopback đang dở của cổng khác xong trước)
+            if (!mux_acquire()) return;
+            const int owner = group->pinned.load();
+            const bool ok   = (owner < 0 || owner == me) && mux_prepare();
+            if (ok) group->pinned = me;
+            group->mtx.unlock();
+            if (!ok) {
+                osal::sleep_ms(50);
+                return;
+            }
+        }
+        if (baud_request.load() != 0) {    // đổi baud lúc đang Stream (vd. lệnh cấu hình máy thu)
+            if (!mux_acquire()) return;
+            mux_prepare();
+            group->mtx.unlock();
+        }
+        stream_once();   // đang ghim: chỉ cổng này dùng UART -> đọc ngoài khóa
+        return;
+    }
+    // Loopback: một giao dịch trong khóa
+    if (!mux_acquire()) return;
+    const int owner = group->pinned.load();
+    if (owner >= 0 && owner != me) {
+        group->mtx.unlock();
+        skipped.fetch_add(1);
+        osal::sleep_ms(bank->period_ms_);
+        return;
+    }
+    if (mux_prepare()) {
+        loopback_once(*this, *this);
+    } else {
+        last = LoopResult::OpenError;
+        fail.fetch_add(1);
+    }
+    group->mtx.unlock();
+    osal::sleep_ms(bank->period_ms_);
+}
+
 void SerialPortBank::Port::run() {
     while (bank->running_) {
         const SerialMode m = mode.load();
+        if (group != nullptr && m != SerialMode::External) {
+            if (m == SerialMode::Off) {
+                if (group->pinned.load() == static_cast<int>(index)) run_muxed(m);   // nhả kênh nếu đang ghim
+                osal::sleep_ms(50);
+                continue;
+            }
+            run_muxed(m);
+            continue;
+        }
         if (m == SerialMode::Off || m == SerialMode::External) {
             osal::sleep_ms(50);
             continue;
@@ -199,6 +302,7 @@ void SerialPortBank::Port::run() {
         if (m == SerialMode::Loopback && cfg.peer >= 0 && static_cast<std::size_t>(cfg.peer) < bank->count_) {
             peer = &bank->ports_[static_cast<std::size_t>(cfg.peer)];
             if (peer->mode.load() != SerialMode::Loopback) peer = nullptr;   // cổng kia đang làm việc khác
+            if (peer != nullptr && peer->group != nullptr) peer = nullptr;      // không ghép cặp với cổng sau mux
             if (peer != nullptr && cfg.peer < index) {                     // cặp do cổng chỉ số nhỏ điều khiển
                 osal::sleep_ms(50);
                 continue;

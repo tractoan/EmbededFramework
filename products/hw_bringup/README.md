@@ -240,6 +240,30 @@ sys tasks | buffers           task (priority, stack), pool buffer
 param list | set <n> <v> | save
 ```
 
+### Zynq UltraScale+ RPU (Cortex-R5F, FreeRTOS)
+
+Target `zynqmp_r5_freertos` với tài nguyên bring-up của board `zynqmp_r5` (`EP_ZYNQMP_R5_BRINGUP=1`):
+
+| Phần cứng | Cách nối trong design | Phía firmware |
+|---|---|---|
+| 12 cổng serial | **PS UART0** + core mux trong PL, nối MỘT cổng mỗi lúc; chọn kênh bằng một thanh ghi AXI (ghi số kênh 0..11) | mọi cổng (trừ cổng GUI) dùng chung UART0; `SerialPortBank` thử lần lượt từng cổng, mỗi lần một giao dịch trọn vẹn |
+| Cổng GUI (MAVLink) | **AXI UART Lite**, cổng logic **4** (cổng thứ 5), không chạy loopback | baudrate cố định lúc tổng hợp IP (không đổi từ phần mềm) |
+| Máy thu GNSS | qua mux, cổng 1 | 5 s đầu mux giữ kênh GNSS; có máy thu → mux giữ kênh đó luôn, các cổng loopback qua mux **ngừng thử** (đếm `skipped`); không có → cổng 1 vào vòng loopback |
+| 15 DI / 19 DO | **EMIO**: EMIO 0–14 input, EMIO 15–33 output (chân XGpioPs 78–92 / 93–111) | DO tắt hết lúc khởi động; LED cảnh báo mặc định tắt (EMIO dành cho DI/DO) |
+| 2 IMU SDLC/HDLC | core giải mã HDLC trong PL (cờ, bit-stuffing, FCS), khung đã giải mã qua **AXI-Lite + ngắt** | bản đồ thanh ghi đề xuất: [`imu_core_regs.hpp`](../../platform/hal/ports/zynqmp_r5/imu_core_regs.hpp); ISR chép khung rồi nhả cửa sổ; không có ngắt thì thăm dò |
+| Console CLI | PS UART1 | như `thermo_pro` |
+
+```bash
+cmake -G Ninja -B build-r5 -DEP_TARGET=zynqmp_r5_freertos -DEP_PRODUCT=hw_bringup -DEP_BRINGUP_GCS_PORT=4 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armr5-none-eabi.cmake -DEP_XILINX_BSP_DIR=<bsp>/psu_cortexr5_0 -DEP_XILINX_LINKER_SCRIPT=<app>/src/lscript.ld "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_MUX_ADDR=<địa chỉ thanh ghi mux>;EP_ZYNQMP_R5_IMU0_BASE=<base core IMU0>;EP_ZYNQMP_R5_IMU0_IRQ=<ID ngắt>;EP_ZYNQMP_R5_IMU1_BASE=<base core IMU1>;EP_ZYNQMP_R5_IMU1_IRQ=<ID ngắt>"
+```
+
+Địa chỉ và ID ngắt lấy từ `xparameters.h` của BSP (ví dụ `XPAR_<TÊN_IP>_BASEADDR`, `XPAR_FABRIC_<TÊN_IP>_..._INTR`;
+IRQ_F2P[0..7] = 121..128). BSP phải có driver `uartlite` (Vitis tự thêm khi design có AXI UART Lite). Các macro khác
+(đều có mặc định như bảng trên, đổi bằng `-D`): `EP_ZYNQMP_R5_UARTLITE_PORT` (-1 = không có), `EP_ZYNQMP_R5_UARTLITE`,
+`EP_ZYNQMP_R5_SERIAL_UART`, `EP_ZYNQMP_R5_SERIAL_COUNT`, `EP_ZYNQMP_R5_DI_EMIO` / `_DI_COUNT`, `EP_ZYNQMP_R5_DO_EMIO` /
+`_DO_COUNT`, `EP_ZYNQMP_R5_EMIO_PIN0`, `EP_ZYNQMP_R5_LED_ALARM`. Sản phẩm yêu cầu 20 DI / 20 DO: board có 15 / 19 thì
+dùng đúng số đó (log cảnh báo lúc khởi động). Không có UDP (R5 chưa có port mạng). Job CI: `tools/ci/verify.sh r5-bringup`.
+
 ## Cấu hình phần cứng
 
 - Chỉ số cổng & chức năng: `bringup_config.hpp` (cổng GCS/GNSS, baudrate, cặp loopback, invert DI, deadman DO `kOutputCommandTimeoutMs` (0 = tắt), định dạng + cấu hình HDLC của IMU).

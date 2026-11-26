@@ -16,10 +16,11 @@
 #   qnx             port QNX trên lớp giả lập QNX (tools/sim/qnx)
 #   a53             Zynq UltraScale+ APU (aarch64 Linux) – cần aarch64-linux-gnu-g++ + qemu-aarch64
 #   r5              Zynq UltraScale+ RPU FreeRTOS – cần arm-none-eabi-gcc + $DEPS/r5bsp (fetch_deps.sh): link đủ
+#   r5-bringup      như r5, sản phẩm hw_bringup với tài nguyên bring-up (mux UART0, AXI UART Lite, EMIO, core IMU)
 #   nios-opencores nios-avalon
 #                   Nios II + uC/OS-II: biên dịch với header BSP thật bằng g++ host (không có nios2-elf-gcc)
 #   nios-run        chạy firmware nios2_ucos2 trên host (uC/OS-II giả lập + HAL giả): lưu tham số, khởi động lại
-# Nhóm: quick = host asan tsan;  sim = các sim-*;  ci = mọi job không cần BSP;  all = ci + r5 + nios-*
+# Nhóm: quick = host asan tsan;  sim = các sim-*;  ci = mọi job không cần BSP;  all = ci + r5 + r5-bringup + nios-*
 #
 # Biến môi trường: BUILD_ROOT (mặc định build-ci), DEPS (mặc định .deps – thư mục của fetch_deps.sh),
 #   JOBS (số luồng build), STRICT=1: thiếu công cụ = FAIL thay vì SKIP.
@@ -168,21 +169,30 @@ job_a53() {
     fi
 }
 
-job_r5() {
-    need r5 arm-none-eabi-gcc || return
-    [ -f "$DEPS/r5bsp/lib/libfreertos.a" ] || { result r5 SKIP "no $DEPS/r5bsp (run tools/ci/fetch_deps.sh $DEPS r5)"; return; }
-    local d=$BUILD_ROOT/r5
+r5_variant() {   # r5_variant <job> <cmake args...>
+    local j=$1
+    shift
+    need "$j" arm-none-eabi-gcc || return
+    [ -f "$DEPS/r5bsp/lib/libfreertos.a" ] || { result "$j" SKIP "no $DEPS/r5bsp (run tools/ci/fetch_deps.sh $DEPS r5)"; return; }
+    local d=$BUILD_ROOT/$j
     configure_build "$d" -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/armr5-none-eabi.cmake" \
-        -DEP_TARGET=zynqmp_r5_freertos -DEP_XILINX_BSP_DIR="$DEPS/r5bsp" -DEP_ARMR5_PREFIX=arm-none-eabi-
+        -DEP_TARGET=zynqmp_r5_freertos -DEP_XILINX_BSP_DIR="$DEPS/r5bsp" -DEP_ARMR5_PREFIX=arm-none-eabi- "$@"
     local rc=$?
     # newlib-nosys: "_write is not implemented" là cảnh báo của libc, không phải mã của framework
     local w
     w=$(grep 'warning:' "$LOG" | grep -vc 'is not implemented and will always fail')
     if [ $rc -eq 0 ] && [ -f "$d/firmware" ] && [ "$w" -eq 0 ]; then
-        result r5 PASS "firmware linked: $(arm-none-eabi-size "$d/firmware" | awk 'NR==2{print "text="$1" data="$2" bss="$3}')"
+        result "$j" PASS "firmware linked: $(arm-none-eabi-size "$d/firmware" | awk 'NR==2{print "text="$1" data="$2" bss="$3}')"
     else
-        result r5 FAIL "rc=$rc, $w warnings (see $LOG)"
+        result "$j" FAIL "rc=$rc, $w warnings (see $LOG)"
     fi
+}
+job_r5() { r5_variant r5; }
+# hw_bringup trên R5: 12 serial = PS UART0 + core mux (AXI), GUI = AXI UART Lite cổng 4, DI/DO = EMIO, 2 IMU = core
+# giải mã HDLC (AXI-Lite + ngắt). Địa chỉ IP trong PL là giá trị minh họa (xparameters giả lập: tools/sim/r5).
+job_r5-bringup() {
+    r5_variant r5-bringup -DEP_PRODUCT=hw_bringup -DEP_BRINGUP_GCS_PORT=4 \
+        "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_MUX_ADDR=0x80020000u;EP_ZYNQMP_R5_IMU0_BASE=0x80030000u;EP_ZYNQMP_R5_IMU0_IRQ=121u;EP_ZYNQMP_R5_IMU1_BASE=0x80040000u;EP_ZYNQMP_R5_IMU1_IRQ=122u"
 }
 
 nios_variant() {   # nios_variant <job> <defines> <include flags>
@@ -255,7 +265,7 @@ expand() {
             quick) echo host asan tsan ;;
             sim) echo sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250 ;;
             ci) echo $CI_JOBS ;;
-            all) echo $CI_JOBS r5 nios-opencores nios-avalon nios-run ;;
+            all) echo $CI_JOBS r5 r5-bringup nios-opencores nios-avalon nios-run ;;
             *) echo "$a" ;;
         esac
     done

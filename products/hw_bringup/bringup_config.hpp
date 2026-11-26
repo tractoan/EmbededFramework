@@ -12,8 +12,18 @@ namespace product::hw {
 
 // ---------------------------------------------------------------- Serial
 inline constexpr std::size_t kSerialCount = 12;
-inline constexpr int kGcsPort  = 0;   // phần mềm giao diện (MAVLink)
-inline constexpr int kGnssPort = 1;   // máy thu GNSS (không có dữ liệu trong gnss.detect_ms -> loopback)
+// Đổi theo board lúc build: -DEP_BRINGUP_GCS_PORT=4 -DEP_BRINGUP_GNSS_PORT=1 (CMake), -1 = không có.
+#ifndef EP_BRINGUP_GCS_PORT
+#define EP_BRINGUP_GCS_PORT 0
+#endif
+#ifndef EP_BRINGUP_GNSS_PORT
+#define EP_BRINGUP_GNSS_PORT 1
+#endif
+inline constexpr int kGcsPort  = EP_BRINGUP_GCS_PORT;    // phần mềm giao diện (MAVLink)
+inline constexpr int kGnssPort = EP_BRINGUP_GNSS_PORT;   // máy thu GNSS (không có dữ liệu trong gnss.detect_ms -> loopback)
+static_assert(kGcsPort < static_cast<int>(kSerialCount) && kGnssPort < static_cast<int>(kSerialCount) &&
+                  (kGcsPort < 0 || kGcsPort != kGnssPort),
+              "EP_BRINGUP_GCS_PORT / EP_BRINGUP_GNSS_PORT: chỉ số cổng 0..11 (khác nhau)");
 // Nhóm cảm biến GNSS chờ tối đa thời gian này một fix (máy thu 1 Hz: > 1 s); 3 lần liên tiếp không có -> kSensorFault.
 inline constexpr std::uint32_t kGnssReadTimeoutMs = 1500;
 inline constexpr std::uint32_t kGcsBaudrate      = 115200;

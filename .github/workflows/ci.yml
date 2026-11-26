@@ -1,6 +1,6 @@
 # Ma trận kiểm chứng (tools/ci/verify.sh) cho mọi push/PR. Chạy lại cục bộ đúng như CI:
 #   tools/ci/verify.sh ci                      (không cần BSP)
-#   tools/ci/fetch_deps.sh .deps && tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
+#   tools/ci/fetch_deps.sh .deps && tools/ci/verify.sh r5 r5-bringup nios-opencores nios-avalon nios-run
 name: ci
 
 on:
@@ -86,7 +86,7 @@ jobs:
         timeout-minutes: 10
         run: tools/ci/fetch_deps.sh .deps
       - name: Verify
-        run: tools/ci/verify.sh r5 nios-opencores nios-avalon nios-run
+        run: tools/ci/verify.sh r5 r5-bringup nios-opencores nios-avalon nios-run
         env:
           BUILD_ROOT: build-ci
           DEPS: .deps

@@ -28,6 +28,13 @@ extern "C" {
 
 #include "hal/board.hpp"
 #include "hal/wait.hpp"
+#if EP_ZYNQMP_R5_BRINGUP
+#include "hal/irq.hpp"
+#include "imu_core_regs.hpp"
+extern "C" {
+#include "xuartlite.h"
+}
+#endif
 
 #ifdef SDT
 #define EP_ZYNQMP_R5_KEY(dev, n) XPAR_##dev##_##n##_BASEADDR
@@ -50,8 +57,15 @@ extern "C" {
 #ifndef EP_ZYNQMP_R5_LED_STATUS
 #define EP_ZYNQMP_R5_LED_STATUS 23u
 #endif
+#ifndef EP_ZYNQMP_R5_BRINGUP
+#define EP_ZYNQMP_R5_BRINGUP 0   // 1: tài nguyên bring-up (products/hw_bringup) – xem khối "Bring-up" bên dưới
+#endif
 #ifndef EP_ZYNQMP_R5_LED_ALARM
+#if EP_ZYNQMP_R5_BRINGUP
+#define EP_ZYNQMP_R5_LED_ALARM 0xFFFFFFFFu   // EMIO dành cho DI/DO -> không có LED cảnh báo (đặt số chân nếu có)
+#else
 #define EP_ZYNQMP_R5_LED_ALARM 78u
+#endif
 #endif
 #ifndef EP_ZYNQMP_R5_BUTTON
 #define EP_ZYNQMP_R5_BUTTON 22u
@@ -87,6 +101,62 @@ extern "C" {
 #define EP_ZYNQMP_R5_EEPROM_PARAM_SIZE 0u
 #endif
 
+// ---------------------------------------------------------------- Bring-up (EP_ZYNQMP_R5_BRINGUP = 1)
+// Mặc định theo design: 12 cổng serial dùng chung PS UART0 qua core mux trong PL (thanh ghi AXI, giá trị = số
+// kênh), trừ cổng giao diện (AXI UART Lite); DI/DO trên EMIO; 2 IMU qua core giải mã HDLC (AXI-Lite + ngắt,
+// bản đồ thanh ghi: imu_core_regs.hpp). Địa chỉ/ngắt của IP trong PL BẮT BUỘC đặt bằng -D (từ xparameters.h).
+#if EP_ZYNQMP_R5_BRINGUP
+#ifndef EP_ZYNQMP_R5_SERIAL_COUNT
+#define EP_ZYNQMP_R5_SERIAL_COUNT 12u
+#endif
+#ifndef EP_ZYNQMP_R5_SERIAL_UART
+#define EP_ZYNQMP_R5_SERIAL_UART EP_ZYNQMP_R5_KEY(XUARTPS, 0)   // UART PS dùng chung sau mux
+#endif
+#ifndef EP_ZYNQMP_R5_UART_MUX_ADDR
+#error "EP_ZYNQMP_R5_BRINGUP: đặt EP_ZYNQMP_R5_UART_MUX_ADDR = địa chỉ thanh ghi chọn kênh của core mux UART0"
+#endif
+#ifndef EP_ZYNQMP_R5_UARTLITE_PORT
+#define EP_ZYNQMP_R5_UARTLITE_PORT 4    // cổng logic (0..11) nối AXI UART Lite thay vì mux: cổng thứ 5; -1 = không
+#endif
+#ifndef EP_ZYNQMP_R5_UARTLITE
+#define EP_ZYNQMP_R5_UARTLITE EP_ZYNQMP_R5_KEY(XUARTLITE, 0)
+#endif
+#ifndef EP_ZYNQMP_R5_EMIO_PIN0
+#define EP_ZYNQMP_R5_EMIO_PIN0 78u      // số chân XGpioPs của EMIO 0 (ZynqMP: bank 3 bắt đầu ở 78)
+#endif
+#ifndef EP_ZYNQMP_R5_DI_EMIO
+#define EP_ZYNQMP_R5_DI_EMIO 0u         // DI i = EMIO (DI_EMIO + i)
+#endif
+#ifndef EP_ZYNQMP_R5_DI_COUNT
+#define EP_ZYNQMP_R5_DI_COUNT 15u
+#endif
+#ifndef EP_ZYNQMP_R5_DO_EMIO
+#define EP_ZYNQMP_R5_DO_EMIO 15u        // DO i = EMIO (DO_EMIO + i)
+#endif
+#ifndef EP_ZYNQMP_R5_DO_COUNT
+#define EP_ZYNQMP_R5_DO_COUNT 19u
+#endif
+#ifndef EP_ZYNQMP_R5_IMU0_BASE
+#define EP_ZYNQMP_R5_IMU0_BASE 0u       // base AXI-Lite của core giải mã IMU 0; 0 = không có
+#endif
+#ifndef EP_ZYNQMP_R5_IMU0_IRQ
+#define EP_ZYNQMP_R5_IMU0_IRQ 0u        // ID ngắt GIC (XPAR_FABRIC_..._INTR); 0 = thăm dò thanh ghi
+#endif
+#ifndef EP_ZYNQMP_R5_IMU1_BASE
+#define EP_ZYNQMP_R5_IMU1_BASE 0u
+#endif
+#ifndef EP_ZYNQMP_R5_IMU1_IRQ
+#define EP_ZYNQMP_R5_IMU1_IRQ 0u
+#endif
+static_assert(EP_ZYNQMP_R5_SERIAL_COUNT >= 1 && EP_ZYNQMP_R5_SERIAL_COUNT <= 16, "EP_ZYNQMP_R5_SERIAL_COUNT: 1..16");
+static_assert(EP_ZYNQMP_R5_DI_COUNT <= 32 && EP_ZYNQMP_R5_DO_COUNT <= 32, "DI/DO: tối đa 32 kênh mỗi loại");
+static_assert(EP_ZYNQMP_R5_DI_EMIO + EP_ZYNQMP_R5_DI_COUNT <= EP_ZYNQMP_R5_DO_EMIO ||
+                  EP_ZYNQMP_R5_DO_EMIO + EP_ZYNQMP_R5_DO_COUNT <= EP_ZYNQMP_R5_DI_EMIO,
+              "vùng EMIO của DI và DO chồng nhau");
+static_assert(EP_ZYNQMP_R5_DI_EMIO + EP_ZYNQMP_R5_DI_COUNT <= 96 && EP_ZYNQMP_R5_DO_EMIO + EP_ZYNQMP_R5_DO_COUNT <= 96,
+              "ZynqMP có 96 EMIO");
+#endif
+
 static_assert(EP_ZYNQMP_R5_EEPROM_PAGE >= 1 && EP_ZYNQMP_R5_EEPROM_PAGE <= 64,
               "EP_ZYNQMP_R5_EEPROM_PAGE: 1..64 (chip có trang lớn hơn: đặt 64 – vẫn đúng vì chia hết)");
 static_assert(EP_ZYNQMP_R5_EEPROM_ADDR_BYTES == 1 || EP_ZYNQMP_R5_EEPROM_ADDR_BYTES == 2,
@@ -115,28 +185,37 @@ void wait_1ms() {
 // ---------------------------------------------------------------- GPIO
 class PsGpio final : public IGpio {
 public:
-    PsGpio(XGpioPs& dev, const bool& ready, u32 pin) : dev_(dev), ready_(ready), pin_(pin) {}
+    static constexpr u32 kNone = 0xFFFFFFFFu;
+    PsGpio() = default;
+    PsGpio(XGpioPs& dev, const bool& ready, u32 pin) { bind(dev, ready, pin); }
+    void bind(XGpioPs& dev, const bool& ready, u32 pin) {
+        dev_   = &dev;
+        ready_ = &ready;
+        pin_   = pin;
+    }
+    bool present() const { return dev_ != nullptr && pin_ != kNone; }
 
     Status configure(PinMode mode) override {
-        if (!ready_) return Status::NotSupported;
+        if (!ok()) return Status::NotSupported;
         output_ = mode == PinMode::Output || mode == PinMode::OutputOpenDrain;
         // Pull-up/pull-down của MIO do psu_init (FSBL) cấu hình, không qua driver GPIO.
-        XGpioPs_SetDirectionPin(&dev_, pin_, output_ ? 1u : 0u);
-        XGpioPs_SetOutputEnablePin(&dev_, pin_, output_ ? 1u : 0u);
+        XGpioPs_SetDirectionPin(dev_, pin_, output_ ? 1u : 0u);
+        XGpioPs_SetOutputEnablePin(dev_, pin_, output_ ? 1u : 0u);
         return Status::Ok;
     }
     Status write(bool level) override {
-        if (!ready_ || !output_) return Status::NotSupported;
-        XGpioPs_WritePin(&dev_, pin_, level ? 1u : 0u);
+        if (!ok() || !output_) return Status::NotSupported;
+        XGpioPs_WritePin(dev_, pin_, level ? 1u : 0u);
         return Status::Ok;
     }
-    bool read() const override { return ready_ && XGpioPs_ReadPin(&dev_, pin_) != 0; }
+    bool read() const override { return ok() && XGpioPs_ReadPin(dev_, pin_) != 0; }
 
 private:
-    XGpioPs& dev_;
-    const bool& ready_;
-    u32 pin_;
-    bool output_ = false;
+    bool ok() const { return present() && *ready_; }
+    XGpioPs* dev_        = nullptr;
+    const bool* ready_   = nullptr;
+    u32 pin_             = kNone;
+    bool output_         = false;
 };
 
 // ---------------------------------------------------------------- UART
@@ -373,6 +452,157 @@ private:
     std::uint8_t mux_mask_;
 };
 
+#if EP_ZYNQMP_R5_BRINGUP
+// --------------------------------------------------- AXI UART Lite (PL)
+// Baudrate cố định lúc tổng hợp (XUartLite_Config::BaudRate): open() không đổi được tốc độ.
+class AxiUartLite final : public IUart {
+public:
+    explicit AxiUartLite(Key key) : key_(key) {}
+
+    Status open(const UartConfig& /*cfg*/) override {
+        XUartLite_Config* c = XUartLite_LookupConfig(key_);
+        if (c == nullptr || XUartLite_CfgInitialize(&dev_, c, c->RegBaseAddr) != XST_SUCCESS) return Status::NotFound;
+        XUartLite_ResetFifos(&dev_);
+        ready_ = true;
+        return Status::Ok;
+    }
+    void close() override { ready_ = false; }
+    std::size_t write(const std::uint8_t* data, std::size_t len, std::uint32_t timeout_ms) override {
+        if (!ready_) return 0;
+        std::size_t sent = 0;
+        for (std::uint32_t waited = 0; sent < len;) {
+            sent += XUartLite_Send(&dev_, const_cast<u8*>(data + sent), static_cast<unsigned>(len - sent));
+            if (sent >= len || waited++ >= timeout_ms) break;
+            wait_1ms();   // FIFO TX (16 byte) đầy
+        }
+        return sent;
+    }
+    std::size_t read(std::uint8_t* data, std::size_t len, std::uint32_t timeout_ms) override {
+        if (!ready_) {
+            for (std::uint32_t i = 0; i < timeout_ms; ++i) wait_1ms();
+            return 0;
+        }
+        for (std::uint32_t waited = 0;; ++waited) {
+            const unsigned n = XUartLite_Recv(&dev_, data, static_cast<unsigned>(len));
+            if (n > 0 || waited >= timeout_ms) return n;
+            wait_1ms();
+        }
+    }
+
+private:
+    Key key_;
+    XUartLite dev_{};
+    bool ready_ = false;
+};
+
+// --------------------------------------------- core mux UART0 (PL, AXI)
+// Một thanh ghi: ghi số kênh (0..N-1) -> UART0 nối tới kênh đó.
+class UartChannelMux final : public ISerialMux {
+public:
+    std::size_t channels() const override { return EP_ZYNQMP_R5_SERIAL_COUNT; }
+    Status select(std::size_t channel) override {
+        if (channel >= channels()) return Status::OutOfRange;
+        Xil_Out32(static_cast<UINTPTR>(EP_ZYNQMP_R5_UART_MUX_ADDR), static_cast<u32>(channel));
+        return Status::Ok;
+    }
+};
+
+// ------------------------------------- core giải mã HDLC/SDLC của IMU (PL)
+// Core lo cờ/bit-stuffing/FCS; R5 nhận KHUNG đã giải mã qua cửa sổ dữ liệu AXI-Lite (imu_core_regs.hpp).
+// Có ngắt: ISR chép khung vào vòng đệm rồi nhả cửa sổ (core nhận khung kế tiếp ngay); read_frame() lấy từ vòng
+// đệm, chờ theo nhịp 1 ms (HAL không dùng đối tượng đồng bộ của RTOS). Không có ngắt (IRQ = 0 hoặc target
+// không cài hal::set_irq_connect_function): read_frame() thăm dò STATUS mỗi 1 ms.
+class ImuCorePort final : public IHdlcPort {
+public:
+    ImuCorePort(UINTPTR base, std::uint32_t irq) : base_(base), irq_(irq) {}
+    bool present() const { return base_ != 0; }
+
+    Status open(const HdlcConfig& /*cfg*/) override {   // đường truyền (bitrate, mã hóa, FCS) do core cấu hình
+        if (base_ == 0) return Status::NotFound;
+        reg_write(imucore::kCtrl, 0);
+        reg_write(imucore::kStatus, imucore::kStatusW1cMask);   // xóa khung/cờ cũ
+        head_ = tail_ = 0;
+        if (!irq_connected_ && irq_ != 0) irq_connected_ = connect_irq(irq_, &ImuCorePort::isr, this);
+        reg_write(imucore::kCtrl, imucore::kCtrlEnable | (irq_connected_ ? imucore::kCtrlIrqEnable : 0u));
+        open_ = true;
+        return Status::Ok;
+    }
+    void close() override {
+        open_ = false;
+        if (base_ != 0) reg_write(imucore::kCtrl, 0);
+    }
+
+    std::size_t read_frame(std::uint8_t* buf, std::size_t cap, std::uint32_t timeout_ms,
+                           HdlcFrameStatus* status) override {
+        if (!open_) return 0;
+        for (std::uint32_t waited = 0;; ++waited) {
+            if (!irq_connected_) take_from_core();   // thăm dò
+            const std::uint32_t t = tail_.load(std::memory_order_relaxed);
+            if (t != head_.load(std::memory_order_acquire)) {
+                const Slot& s       = ring_[t % kSlots];
+                const std::size_t n = s.len < cap ? s.len : cap;
+                std::memcpy(buf, s.data, n);
+                if (status != nullptr) {
+                    status->crc_error = (s.flags & imucore::kStatusFcsError) != 0;
+                    status->aborted   = (s.flags & imucore::kStatusAbort) != 0;
+                    status->overrun   = (s.flags & imucore::kStatusOverrun) != 0 || s.len > cap;
+                }
+                tail_.store(t + 1, std::memory_order_release);
+                return n;
+            }
+            if (waited >= timeout_ms) return 0;
+            wait_1ms();
+        }
+    }
+    Status write_frame(const std::uint8_t*, std::size_t, std::uint32_t) override { return Status::NotSupported; }
+
+    std::uint32_t dropped() const { return dropped_.load(); }   // khung bỏ do vòng đệm đầy
+
+private:
+    static constexpr std::size_t kSlots = 4;
+    struct Slot {
+        std::uint16_t len   = 0;
+        std::uint32_t flags = 0;
+        std::uint8_t data[imucore::kDataBytes];
+    };
+
+    static void isr(void* self) { static_cast<ImuCorePort*>(self)->take_from_core(); }
+
+    // ISR (hoặc thread khi thăm dò): một khung trong cửa sổ -> vòng đệm, rồi nhả cửa sổ (hạ ngắt).
+    void take_from_core() {
+        const u32 st = reg_read(imucore::kStatus);
+        if ((st & imucore::kStatusRxReady) == 0) return;
+        const std::uint32_t h = head_.load(std::memory_order_relaxed);
+        if (h - tail_.load(std::memory_order_acquire) < kSlots) {
+            Slot& s     = ring_[h % kSlots];
+            u32 len     = reg_read(imucore::kRxLen);
+            if (len > imucore::kDataBytes) len = imucore::kDataBytes;
+            for (u32 i = 0; i < len; i += 4) {   // cửa sổ đọc theo word 32 bit, little-endian
+                const u32 w = reg_read(imucore::kData + i);
+                for (u32 b = 0; b < 4 && i + b < len; ++b) s.data[i + b] = static_cast<std::uint8_t>(w >> (8 * b));
+            }
+            s.len   = static_cast<std::uint16_t>(len);
+            s.flags = st;
+            head_.store(h + 1, std::memory_order_release);
+        } else {
+            dropped_.fetch_add(1, std::memory_order_relaxed);
+        }
+        reg_write(imucore::kStatus, st & imucore::kStatusW1cMask);   // nhả cửa sổ + xóa cờ đã đọc
+    }
+
+    u32 reg_read(u32 off) const { return Xil_In32(base_ + off); }
+    void reg_write(u32 off, u32 v) const { Xil_Out32(base_ + off, v); }
+
+    UINTPTR base_;
+    std::uint32_t irq_;
+    bool irq_connected_ = false;
+    volatile bool open_ = false;
+    Slot ring_[kSlots]{};
+    std::atomic<std::uint32_t> head_{0}, tail_{0};
+    std::atomic<std::uint32_t> dropped_{0};
+};
+#endif
+
 // --------------------------------------------------------------- Board
 class ZynqMpR5Board final : public IBoard {
 public:
@@ -380,8 +610,19 @@ public:
         XGpioPs_Config* gc = XGpioPs_LookupConfig(EP_ZYNQMP_R5_GPIO);
         gpio_ready_        = gc != nullptr && XGpioPs_CfgInitialize(&gpio_, gc, gc->BaseAddr) == XST_SUCCESS;
         status_led_.configure(PinMode::Output);
-        alarm_led_.configure(PinMode::Output);
+        if (alarm_led_.present()) alarm_led_.configure(PinMode::Output);
         button_.configure(PinMode::InputPullUp);
+#if EP_ZYNQMP_R5_BRINGUP
+        for (std::size_t i = 0; i < EP_ZYNQMP_R5_DI_COUNT; ++i) {
+            di_[i].bind(gpio_, gpio_ready_, EP_ZYNQMP_R5_EMIO_PIN0 + EP_ZYNQMP_R5_DI_EMIO + i);
+            di_[i].configure(PinMode::Input);
+        }
+        for (std::size_t i = 0; i < EP_ZYNQMP_R5_DO_COUNT; ++i) {
+            do_[i].bind(gpio_, gpio_ready_, EP_ZYNQMP_R5_EMIO_PIN0 + EP_ZYNQMP_R5_DO_EMIO + i);
+            do_[i].configure(PinMode::Output);
+            do_[i].write(false);   // an toàn: mọi DO tắt cho tới khi nghiệp vụ arm
+        }
+#endif
         sensor_ok_ = core::is_ok(sensor_i2c_.open(EP_ZYNQMP_R5_I2C_SCLK_HZ));
 #ifdef EP_ZYNQMP_R5_AUX_UART
         aux_ok_ = core::is_ok(aux_.open(UartConfig{}));
@@ -394,7 +635,7 @@ public:
     IGpio* gpio(GpioId id) override {
         switch (id) {
             case GpioId::StatusLed:  return &status_led_;
-            case GpioId::AlarmLed:   return &alarm_led_;
+            case GpioId::AlarmLed:   return alarm_led_.present() ? &alarm_led_ : nullptr;
             case GpioId::UserButton: return &button_;
             default:                 return nullptr;
         }
@@ -408,6 +649,29 @@ public:
     }
     II2c* i2c(I2cId id) override { return id == I2cId::Sensor && sensor_ok_ ? &sensor_i2c_ : nullptr; }
     INvStorage* storage() override { return EP_ZYNQMP_R5_EEPROM_ADDR != 0 && sensor_ok_ ? &eeprom_ : nullptr; }
+
+#if EP_ZYNQMP_R5_BRINGUP
+    // ---- tài nguyên dạng mảng (products/hw_bringup)
+    std::size_t serial_count() const override { return EP_ZYNQMP_R5_SERIAL_COUNT; }
+    IUart* serial(std::size_t i) override {
+        if (i >= EP_ZYNQMP_R5_SERIAL_COUNT) return nullptr;
+        return is_uartlite(i) ? static_cast<IUart*>(&uartlite_) : &serial_uart_;
+    }
+    ISerialMux* serial_mux(std::size_t i, std::size_t& channel) override {
+        if (i >= EP_ZYNQMP_R5_SERIAL_COUNT || is_uartlite(i)) return nullptr;
+        channel = i;   // kênh mux = số cổng
+        return &mux_;
+    }
+    std::size_t digital_input_count() const override { return EP_ZYNQMP_R5_DI_COUNT; }
+    IGpio* digital_input(std::size_t i) override { return i < EP_ZYNQMP_R5_DI_COUNT ? &di_[i] : nullptr; }
+    std::size_t digital_output_count() const override { return EP_ZYNQMP_R5_DO_COUNT; }
+    IGpio* digital_output(std::size_t i) override { return i < EP_ZYNQMP_R5_DO_COUNT ? &do_[i] : nullptr; }
+    std::size_t hdlc_count() const override { return 2; }
+    IHdlcPort* hdlc(std::size_t i) override {
+        if (i >= 2 || !imu_[i].present()) return nullptr;
+        return &imu_[i];
+    }
+#endif
 
     [[noreturn]] void reset() override {
         // PS soft reset: CRL_APB.RESET_CTRL (0xFF5E0218) bit SOFT_RESET. Cần quyền ghi (XPPU) từ RPU;
@@ -423,6 +687,18 @@ private:
     PsGpio alarm_led_{gpio_, gpio_ready_, EP_ZYNQMP_R5_LED_ALARM};
     PsGpio button_{gpio_, gpio_ready_, EP_ZYNQMP_R5_BUTTON};
     PsUart console_{static_cast<Key>(EP_ZYNQMP_R5_CONSOLE_UART)};
+#if EP_ZYNQMP_R5_BRINGUP
+    static constexpr bool is_uartlite(std::size_t i) {
+        return static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) >= 0 && i == static_cast<std::size_t>(EP_ZYNQMP_R5_UARTLITE_PORT);
+    }
+    PsUart serial_uart_{static_cast<Key>(EP_ZYNQMP_R5_SERIAL_UART)};   // chung cho mọi cổng sau mux
+    AxiUartLite uartlite_{static_cast<Key>(EP_ZYNQMP_R5_UARTLITE)};
+    UartChannelMux mux_;
+    PsGpio di_[EP_ZYNQMP_R5_DI_COUNT > 0 ? EP_ZYNQMP_R5_DI_COUNT : 1];
+    PsGpio do_[EP_ZYNQMP_R5_DO_COUNT > 0 ? EP_ZYNQMP_R5_DO_COUNT : 1];
+    ImuCorePort imu_[2] = {ImuCorePort{static_cast<UINTPTR>(EP_ZYNQMP_R5_IMU0_BASE), EP_ZYNQMP_R5_IMU0_IRQ},
+                           ImuCorePort{static_cast<UINTPTR>(EP_ZYNQMP_R5_IMU1_BASE), EP_ZYNQMP_R5_IMU1_IRQ}};
+#endif
 #ifdef EP_ZYNQMP_R5_AUX_UART
     PsUart aux_{static_cast<Key>(EP_ZYNQMP_R5_AUX_UART)};
     bool aux_ok_ = false;

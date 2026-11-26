@@ -1,7 +1,11 @@
 // Dịch vụ bring-up: dãy cổng serial (loopback/stream/nối chéo), giải mã IMU theo bảng định dạng, DI/DO.
 #include <cmath>
+#include <deque>
+#include <mutex>
+#include <thread>
 
 #include "mocks.hpp"
+#include "osal/time.hpp"
 #include "device/digital_io.hpp"
 #include "device/hdlc_imu.hpp"
 #include "messaging/topic.hpp"
@@ -309,4 +313,109 @@ TEST(digital_outputs_is_a_safe_actuator) {
     dout.disarm();                       // failsafe / người vận hành
     CHECK(dout.state() == 0u && dout.set(0x2, 0x2) == core::Status::Busy);
     dout.stop();
+}
+
+// ---- Cổng sau bộ chọn kênh: nhiều cổng chung MỘT UART, một kênh mỗi lúc (vd. UART0 + core mux trong PL)
+namespace {
+class MuxUart final : public hal::IUart, public hal::ISerialMux {
+public:
+    enum class Ch { Loop, Silent, Source };   // Source: thiết bị ngoài phát liên tục (vd. máy thu GNSS)
+    Ch ch[12] = {};
+    std::atomic<int> selects{0}, opens{0}, wrong_channel{0};
+
+    std::size_t channels() const override { return 12; }
+    core::Status select(std::size_t c) override {
+        std::lock_guard<std::mutex> g(m_);
+        sel_ = static_cast<int>(c);
+        rx_.clear();   // byte của kênh cũ không sang kênh mới
+        ++selects;
+        return core::Status::Ok;
+    }
+    core::Status open(const hal::UartConfig&) override {
+        ++opens;
+        return core::Status::Ok;
+    }
+    void close() override {}
+    std::size_t write(const std::uint8_t* d, std::size_t n, std::uint32_t) override {
+        std::lock_guard<std::mutex> g(m_);
+        if (sel_ < 0) ++wrong_channel;
+        else if (ch[sel_] == Ch::Loop) rx_.insert(rx_.end(), d, d + n);
+        return n;
+    }
+    std::size_t read(std::uint8_t* d, std::size_t n, std::uint32_t timeout_ms) override {
+        std::unique_lock<std::mutex> lk(m_);
+        if (sel_ >= 0 && ch[sel_] == Ch::Source && rx_.empty()) {
+            static const char kNmea[] = "$GPGGA,000000,,,,,0,00,,,M,,M,,*66\r\n";
+            rx_.insert(rx_.end(), kNmea, kNmea + sizeof(kNmea) - 1);
+        }
+        if (rx_.empty()) {
+            lk.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms < 5 ? timeout_ms : 5));
+            lk.lock();
+        }
+        std::size_t k = 0;
+        while (k < n && !rx_.empty()) {
+            d[k++] = rx_.front();
+            rx_.pop_front();
+        }
+        return k;
+    }
+
+private:
+    std::mutex m_;
+    int sel_ = -1;
+    std::deque<std::uint8_t> rx_;
+};
+
+svc::SerialPortBank::PortConfig muxed(MuxUart& u, std::uint8_t channel, svc::SerialMode m, int stack) {
+    svc::SerialPortBank::PortConfig c = port(&u, m, -1, stack);
+    c.mux         = &u;
+    c.mux_channel = channel;
+    return c;
+}
+
+template <typename Pred>
+bool wait_until(Pred p, int ms) {
+    for (int i = 0; i < ms / 10; ++i) {
+        if (p()) return true;
+        osal::sleep_ms(10);
+    }
+    return p();
+}
+}  // namespace
+
+TEST(serial_bank_muxed_ports_take_turns_and_stream_pins_channel) {
+    MuxUart u;
+    u.ch[2] = MuxUart::Ch::Silent;   // kênh 2 không có giắc loopback
+    u.ch[1] = MuxUart::Ch::Source;   // kênh 1: máy thu GNSS
+    svc::SerialPortBank bank;
+    CHECK(core::is_ok(bank.add(muxed(u, 0, svc::SerialMode::Loopback, 0))));
+    CHECK(core::is_ok(bank.add(muxed(u, 1, svc::SerialMode::Stream, 1))));   // ghim mux ngay khi chạy
+    CHECK(core::is_ok(bank.add(muxed(u, 2, svc::SerialMode::Loopback, 2))));
+    CHECK(core::is_ok(bank.add(muxed(u, 3, svc::SerialMode::Loopback, 3))));
+    svc::SerialPortBank::PortConfig bad = muxed(u, 12, svc::SerialMode::Loopback, 4);
+    CHECK(bank.add(bad) == core::Status::InvalidArg);   // kênh ngoài mux
+    bank.set_test_timing(20, 10);
+    CHECK(core::is_ok(bank.start()));
+
+    // Đang ghim cho cổng Stream: chỉ cổng 1 dùng UART, các cổng khác bỏ lượt (không có kết quả)
+    // (lúc khởi động, cổng khác có thể kịp thử một lượt trước khi cổng Stream ghim – vài ms)
+    CHECK(wait_until([&] { return bank.stats(1).rx_bytes > 100 && bank.stats(0).skipped > 2; }, 2000));
+    const std::uint32_t p0 = bank.stats(0).pass, p3 = bank.stats(3).pass, f2 = bank.stats(2).fail;
+    CHECK(wait_until([&] { return bank.stats(3).skipped > 5; }, 2000));
+    CHECK(bank.stats(0).pass == p0 && bank.stats(3).pass == p3 && bank.stats(2).fail == f2);
+    std::uint8_t buf[64];
+    CHECK(bank.read(1, buf, sizeof(buf)) > 0 && buf[0] == '$');
+    CHECK(bank.write(1, buf, 3) == 3u);   // ghi tới máy thu: đang ghim đúng kênh
+    CHECK(bank.stats(0).muxed);
+
+    // Rời Stream (vd. không có máy thu -> loopback): nhả kênh, các cổng được thử lần lượt
+    CHECK(core::is_ok(bank.set_mode(1, svc::SerialMode::Loopback)));
+    CHECK(wait_until([&] { return bank.stats(0).pass > 3 && bank.stats(3).pass > 3 && bank.stats(2).fail > 3; }, 3000));
+    CHECK(bank.write(1, buf, 3) == 0u);   // không còn Stream
+    bank.stop();
+    const svc::SerialPortStats s0 = bank.stats(0), s3 = bank.stats(3), s2 = bank.stats(2);
+    CHECK(s0.fail == 0 && s3.fail == 0);   // giao dịch không bao giờ bị đổi kênh giữa chừng
+    CHECK(s2.last == svc::LoopResult::Timeout && s2.pass == 0);
+    CHECK(u.wrong_channel.load() == 0 && u.selects.load() > 6);
 }

@@ -67,6 +67,9 @@ core::Status setup_serial(hal::IBoard& board) {
         std::snprintf(names[i], sizeof(names[i]), "ser%u", static_cast<unsigned>(i));
         svc::SerialPortBank::PortConfig pc;
         pc.uart               = board.serial(i);
+        std::size_t channel   = 0;
+        pc.mux                = board.serial_mux(i, channel);   // cổng sau bộ chọn kênh (nhiều cổng chung một UART)
+        pc.mux_channel        = static_cast<std::uint8_t>(channel);
         pc.uart_cfg.baudrate  = hw::kLoopbackBaudrate;
         pc.peer               = hw::kLoopbackPeer[i];
         pc.name               = names[i];

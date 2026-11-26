@@ -5,6 +5,7 @@
 #include "hal/gpio.hpp"
 #include "hal/hdlc.hpp"
 #include "hal/i2c.hpp"
+#include "hal/serial_mux.hpp"
 #include "hal/storage.hpp"
 #include "hal/uart.hpp"
 
@@ -33,6 +34,9 @@ public:
     // Mặc định: không có -> board cũ không phải sửa.
     virtual std::size_t serial_count() const { return 0; }
     virtual IUart* serial(std::size_t /*index*/) { return nullptr; }   // RS232/RS485 (chế độ do board cấu hình)
+    // Cổng nằm sau bộ chọn kênh (nhiều cổng chung một UART, một kênh mỗi lúc): trả mux + số kênh.
+    // nullptr: cổng có UART riêng. Mọi cổng cùng mux trả CÙNG một IUart ở serial(i).
+    virtual ISerialMux* serial_mux(std::size_t /*index*/, std::size_t& /*channel*/) { return nullptr; }
     virtual std::size_t digital_input_count() const { return 0; }
     virtual IGpio* digital_input(std::size_t /*index*/) { return nullptr; }   // đã cấu hình Input
     virtual std::size_t digital_output_count() const { return 0; }

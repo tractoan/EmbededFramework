@@ -6,12 +6,21 @@
 //               (giắc TX->RX trên chính cổng, hoặc nối chéo với một cổng "peer")
 //   Stream    : thiết bị ngoài (vd. máy thu GNSS): byte nhận vào ring buffer, ghi được từ thread khác
 //   External  : cổng do thành phần khác sở hữu (vd. kênh MAVLink tới phần mềm giao diện) – không đụng tới
+//
+// Cổng sau bộ chọn kênh (PortConfig::mux: nhiều cổng chung MỘT UART, nối một kênh mỗi lúc):
+//   - mỗi lần thử loopback là MỘT giao dịch trong khóa của nhóm mux: chọn kênh -> mở/đặt baud -> bỏ byte cũ ->
+//     gửi khung -> chờ phản hồi -> nhả. Các cổng cùng mux được thử lần lượt (không chồng nhau).
+//   - cổng Stream (vd. máy thu GNSS) GHIM mux vào kênh của nó: các cổng khác của nhóm bỏ lượt thử (kết quả
+//     giữ nguyên, đếm skipped) cho tới khi cổng đó rời Stream. write() của cổng Stream chỉ ghi khi đang ghim.
+//   - không ghép cặp loopback (peer) giữa hai cổng sau mux (một kênh mỗi lúc).
 #include <array>
 #include <atomic>
 #include <cstdint>
 
 #include "core/noncopyable.hpp"
+#include "hal/serial_mux.hpp"
 #include "hal/uart.hpp"
+#include "osal/mutex.hpp"
 #include "osal/thread.hpp"
 #include "utils/ring_buffer.hpp"
 
@@ -31,6 +40,8 @@ struct SerialPortStats {
     std::uint32_t tx_bytes = 0;
     std::uint32_t rx_bytes = 0;
     std::uint32_t overflow = 0;   // Stream: byte bị mất do ring buffer đầy
+    std::uint32_t skipped  = 0;   // cổng sau mux: lượt thử bị bỏ vì mux đang ghim cho cổng Stream khác
+    bool muxed             = false;
     std::uint32_t baudrate = 0;
     std::uint64_t last_rx_ms = 0;
     std::int8_t peer       = -1;
@@ -58,12 +69,15 @@ public:
     static constexpr std::size_t kMaxPorts       = 16;
     static constexpr std::size_t kFrameLen       = 18;   // 55 AA port seq + 12 byte mẫu + CRC16
     static constexpr std::size_t kStreamBuffer   = 4096;
+    static constexpr std::size_t kMaxMuxGroups   = 2;
 
     struct PortConfig {
         hal::IUart* uart = nullptr;            // nullptr: cổng không có trên board -> luôn OpenError
         hal::UartConfig uart_cfg{};
         SerialMode mode = SerialMode::Off;     // chế độ ban đầu
         std::int8_t peer = -1;                 // Loopback nối chéo với cổng này (-1: giắc trên chính cổng)
+        hal::ISerialMux* mux = nullptr;        // cổng sau bộ chọn kênh (uart dùng chung trong nhóm mux)
+        std::uint8_t mux_channel = 0;
         const char* name = "ser";              // tên thread
         // Task của cổng (không dùng với External). stack_mem == nullptr -> vùng stack tĩnh lúc khởi động.
         osal::Priority priority = osal::Priority::Normal;
@@ -91,13 +105,28 @@ public:
     static void make_test_frame(std::uint8_t port, std::uint8_t seq, std::uint8_t* out);
 
 private:
+    // Các cổng chung một mux: UART dùng chung, kênh đang chọn, cổng đang ghim (Stream).
+    struct MuxGroup : core::NonCopyable {
+        hal::ISerialMux* mux = nullptr;
+        hal::IUart* uart     = nullptr;
+        osal::Mutex mtx;                          // giữ trọn một giao dịch
+        std::atomic<int> pinned{-1};              // chỉ số cổng Stream đang giữ kênh, -1 = không
+        int selected        = -1;                 // các trường dưới: chỉ đổi khi giữ mtx
+        bool is_open        = false;
+        std::uint32_t baud  = 0;
+    };
+
     struct Port : core::NonCopyable {
         void run();
+        void run_muxed(SerialMode m);
+        bool mux_acquire();                       // khóa nhóm (chờ có hạn, dừng được); false = không lấy được
+        bool mux_prepare();                       // trong khóa: chọn kênh + mở UART đúng baud của cổng
         bool ensure_open();
         void loopback_once(Port& rx_side, Port& stats_side);
         void stream_once();
 
         SerialPortBank* bank = nullptr;
+        MuxGroup* group      = nullptr;
         std::uint8_t index   = 0;
         PortConfig cfg{};
         osal::Thread thread;
@@ -109,13 +138,15 @@ private:
         bool pair_dir = false;   // nối chéo: luân phiên chiều A->B / B->A
 
         std::atomic<LoopResult> last{LoopResult::None};
-        std::atomic<std::uint32_t> pass{0}, fail{0}, tx_bytes{0}, rx_bytes{0}, overflow{0}, baud{0};
+        std::atomic<std::uint32_t> pass{0}, fail{0}, tx_bytes{0}, rx_bytes{0}, overflow{0}, baud{0}, skipped{0};
         std::atomic<std::uint64_t> last_rx_ms{0};
         utils::RingBuffer<std::uint8_t, kStreamBuffer> rx;   // Stream: thread cổng -> thread đọc
     };
 
     std::array<Port, kMaxPorts> ports_;
     std::size_t count_ = 0;
+    std::array<MuxGroup, kMaxMuxGroups> groups_;
+    std::size_t group_count_ = 0;
     std::atomic<bool> running_{false};
     std::atomic<std::uint32_t> period_ms_{200};
     std::atomic<std::uint32_t> timeout_ms_{50};
