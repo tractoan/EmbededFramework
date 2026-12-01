@@ -469,6 +469,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | DEF-107 | Test `mavlink_gcs_link_supervision_and_probe` trộn mốc thời gian cố định (`poll(100 + …)`) với dấu thời gian thật (`osal::now_ms()` lúc nhận HEARTBEAT) → hỏng khi các test trước chạy lâu hơn ~3 s | VER-001 | Dùng `osal::now_ms()` làm mốc | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 | DEF-108 | Mã v2 cũ của nhánh đặt `SERIAL_CONTROL_DEV_GPS1 = 1` (đúng là 2; 1 = TELEM2) → GUI dùng enum chuẩn không gửi được lệnh GNSS | COMM-102 | Lấy enum từ mã mavgen (COMM-104) | **Đã sửa** trên nhánh hw_bringup (`VER`) |
 | DEF-110 | EEPROM `zynqmp_r5`: `param save` xóa (ghi 0xFF) **toàn bộ chip** – mất dữ liệu khác trên EEPROM; `EEPROM_PAGE` > 64 tràn bộ đệm ghi 66 byte trên stack | HAL-105 | Vùng tham số + `static_assert` | **Đã sửa** trên nhánh hw_bringup (`CMP`) |
+| DEF-111 | `hw_bringup`: cổng GUI mặc định cố định = 0 -> trên Zynq R5 (cổng 0 nằm sau mux UART0) MAVLink ra PS UART0 nếu quên `-DEP_BRINGUP_GCS_PORT=4` | HAL-106, HAL-108 | Mặc định `auto`: cổng đầu tiên có UART riêng (không sau mux, không phải GNSS); báo lỗi khi cổng GUI nằm sau mux; cảnh báo CMake khi `EP_BRINGUP_*` đặt nhầm trong `EP_XILINX_DEFINES` | **Đã sửa** trên nhánh hw_bringup (`CMP`; mô phỏng tự chọn cổng 0) |
 
 ## 21. Backlog – PLN
 

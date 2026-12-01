@@ -57,6 +57,31 @@ svc::SerialStreamPort g_gnss_port{g_ports, static_cast<std::size_t>(hw::kGnssPor
 device::NmeaFixParser g_nmea;
 msg::Topic<device::GnssFix> g_gnss_topic;
 
+// Cổng phần mềm giao diện thực dùng (hw::kGcsPort, hoặc tự chọn theo board).
+int g_gcs_port = hw::kGcsPort;
+
+void choose_gcs_port(hal::IBoard& board) {
+    std::size_t ch = 0;
+    if (hw::kGcsPort == hw::kGcsPortAuto) {
+        g_gcs_port = -1;
+        for (std::size_t i = 0; i < hw::kSerialCount && i < board.serial_count(); ++i) {
+            if (static_cast<int>(i) == hw::kGnssPort || board.serial(i) == nullptr || board.serial_mux(i, ch) != nullptr) continue;
+            g_gcs_port = static_cast<int>(i);   // cổng đầu tiên có UART riêng
+            break;
+        }
+        if (g_gcs_port < 0 && board.serial_count() == 0) g_gcs_port = 0;   // board không có cổng nào: báo lỗi như cũ
+    }
+    if (g_gcs_port < 0) {
+        LOGE(kTag, "no serial port with its own UART for the GUI link (set EP_BRINGUP_GCS_PORT)");
+        return;
+    }
+    if (board.serial_mux(static_cast<std::size_t>(g_gcs_port), ch) != nullptr) {
+        LOGE(kTag, "GUI port %d is behind the serial mux (shared UART): MAVLink goes to whatever channel is selected"
+                   " – set EP_BRINGUP_GCS_PORT to the board's own GUI UART", g_gcs_port);
+    }
+    LOGI(kTag, "GUI link (MAVLink) on serial port %d%s", g_gcs_port, hw::kGcsPort == hw::kGcsPortAuto ? " (auto)" : "");
+}
+
 core::Status setup_serial(hal::IBoard& board) {
     static char names[hw::kSerialCount][8];
     if (board.serial_count() < hw::kSerialCount) {
@@ -73,7 +98,7 @@ core::Status setup_serial(hal::IBoard& board) {
         pc.uart_cfg.baudrate  = hw::kLoopbackBaudrate;
         pc.peer               = hw::kLoopbackPeer[i];
         pc.name               = names[i];
-        pc.mode = static_cast<int>(i) == hw::kGcsPort    ? svc::SerialMode::External
+        pc.mode = static_cast<int>(i) == g_gcs_port       ? svc::SerialMode::External
                   : static_cast<int>(i) == hw::kGnssPort ? svc::SerialMode::Stream
                                                          : svc::SerialMode::Loopback;
         pc.priority    = static_cast<int>(i) == hw::kGnssPort ? kGnssPortPriority : kLoopPriority;
@@ -156,7 +181,7 @@ core::Status setup_gnss(app::ProductSetup& s) {
 core::Status setup_modules(app::ModuleManager& modules) {
     static app::SerialBringup serial(app::SerialBringup::Config{&g_ports});
     static app::GnssBringup gnss(
-        app::GnssBringup::Config{&g_ports, hw::kGnssPort, hw::kGcsPort, &g_gnss_port, &g_gnss_topic, &g_nmea});
+        app::GnssBringup::Config{&g_ports, hw::kGnssPort, g_gcs_port, &g_gnss_port, &g_gnss_topic, &g_nmea});
     static app::IoBringup io(&g_inputs, &g_do);
     static const app::ImuBringup::Channel imus[hw::kImuCount] = {{&g_imu[0], &g_imu_topic[0]}, {&g_imu[1], &g_imu_topic[1]}};
     static app::ImuBringup imu(imus, hw::kImuCount);
@@ -197,15 +222,15 @@ core::Status setup_links(app::ProductSetup& s) {
 
     // Cổng phần mềm giao diện: MAVLink (mặc định); CLI/auto chọn được bằng "link set gcs ...".
     static comm::UartStream gcs;
-    hal::IUart* uart = s.board.serial(static_cast<std::size_t>(hw::kGcsPort));
+    hal::IUart* uart = s.board.serial(static_cast<std::size_t>(g_gcs_port));
     if (uart == nullptr) {
-        LOGE(kTag, "no serial port %d for the GUI link", hw::kGcsPort);
+        LOGE(kTag, "no serial port %d for the GUI link", g_gcs_port);
         return core::Status::Ok;
     }
     hal::UartConfig ucfg;
     ucfg.baudrate = hw::kGcsBaudrate;
     st = uart->open(ucfg);
-    if (!core::is_ok(st)) LOGE(kTag, "GUI port %d open failed: %s", hw::kGcsPort, core::to_string(st));
+    if (!core::is_ok(st)) LOGE(kTag, "GUI port %d open failed: %s", g_gcs_port, core::to_string(st));
     gcs.attach(uart);
 
     static mavlink::MavlinkV1Protocol gcs_mavlink(mavlink_map());
@@ -222,6 +247,7 @@ const char* name() { return "hw_bringup"; }
 core::Status setup(app::ProductSetup& s) {
     setup_buffers();
     setup_tasks(s.tasks);
+    choose_gcs_port(s.board);
     core::Status st = setup_serial(s.board);
     if (!core::is_ok(st)) return st;
     setup_io(s.board);

@@ -1038,7 +1038,7 @@ cmake --build build-r5 -j                 # -> firmware.elf: nạp bằng XSCT/J
 Gán ngoại vi khác mặc định bằng `-DEP_XILINX_DEFINES="EP_ZYNQMP_R5_CONSOLE_UART=0;EP_ZYNQMP_R5_EEPROM_ENABLE=0"`
 (danh sách macro ở đầu `platform/hal/ports/zynqmp_r5/zynqmp_r5_board.cpp`).
 Sản phẩm `hw_bringup` trên RPU (12 serial qua PS UART0 + core mux, GUI trên AXI UART Lite, DI/DO trên EMIO, IMU qua
-core giải mã HDLC trong PL): `-DEP_PRODUCT=hw_bringup -DEP_BRINGUP_GCS_PORT=4` + `EP_ZYNQMP_R5_BRINGUP=1` và địa chỉ IP –
+core giải mã HDLC trong PL): `-DEP_PRODUCT=hw_bringup` + `EP_ZYNQMP_R5_BRINGUP=1` và địa chỉ IP –
 xem `products/hw_bringup/README.md` (mục Zynq UltraScale+ RPU).
 EEPROM tham số: `EP_ZYNQMP_R5_EEPROM_ADDR` (0 = tắt), `_SIZE`, `_PAGE` (≤ 64), `_ADDR_BYTES`, `EP_ZYNQMP_R5_I2C_MUX_ADDR`,
 `EP_ZYNQMP_R5_EEPROM_MUX_MASK`; chỉ dùng một **vùng** của chip cho tham số (phần còn lại không bị xóa):

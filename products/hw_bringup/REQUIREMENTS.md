@@ -177,6 +177,7 @@
 | 2026-11-25 | | Cập nhật theo main (PR #12…#17: tick RTOS, CI + giả lập, cảm biến nhiệt, runtime, SMP): HAL `linux_cpu` bỏ `<net/if.h>` (luật phân lớp mức include mới); mã framework của nhánh chuyển sang dải riêng 101+ (SRC-101…107, HAL-101…104, DEV-101…105, SVC-101…104, COMM-101/102, DD-101/102, DEF-101…107, PROD-101…103, VER-101/102, PLN-101/102, TGT-101, UTIL-101). Không đổi yêu cầu. |
 | 2026-11-25 | | MAV-01, MAV-02: chuyển sang **MAVLink v1** của framework; bản tin riêng đổi ID 62000–62005 → 180–185 (v1: msgid 8 bit), `IO_STATUS.output_state` thành trường thường (v1 không có trường mở rộng); firmware dùng kiểu bản tin do mavgen sinh. Sửa `SERIAL_CONTROL` device GPS1 = 2 (trước đây gửi/nhận 1 = TELEM2). GUI cũ (v2) phải sinh lại mã từ `bringup.xml`. |
 | 2026-11-26 | | SER-10: port Zynq UltraScale+ R5 (FreeRTOS) cho bring-up – 12 serial = PS UART0 + core mux (AXI, giá trị = số kênh), cổng GUI = AXI UART Lite (cổng logic 4), DI/DO = EMIO (15 in / 19 out), 2 IMU = core giải mã HDLC (AXI-Lite + ngắt, bản đồ thanh ghi đề xuất `imu_core_regs.hpp`). Chọn cổng GUI/GNSS lúc build: `EP_BRINGUP_GCS_PORT` / `EP_BRINGUP_GNSS_PORT`. |
+| 2026-12-01 | | Cổng GUI mặc định tự chọn theo board (`EP_BRINGUP_GCS_PORT=auto`: cổng đầu tiên có UART riêng) – trên Zynq R5 là AXI UART Lite (cổng 4) thay vì cổng 0 sau mux UART0. |
 | | | |
 
 ---

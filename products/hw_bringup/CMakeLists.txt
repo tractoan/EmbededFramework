@@ -8,9 +8,17 @@ if(TARGET ep_comm_net)
   target_compile_definitions(ep_product PRIVATE EP_HAS_NET=1)
 endif()
 
-# Cổng logic của phần mềm giao diện và máy thu GNSS (theo board; -1 = không có).
-#   linux_sim / linux_cpu: 0 / 1.  zynqmp_r5 (UART0 + mux, GUI trên AXI UART Lite cổng thứ 5): 4 / 1.
-set(EP_BRINGUP_GCS_PORT 0 CACHE STRING "hw_bringup: serial index of the GUI (MAVLink) link")
+# Cổng logic của phần mềm giao diện và máy thu GNSS (-1 = không có). GUI mặc định "auto": cổng đầu tiên có UART
+# riêng theo board (linux_sim / linux_cpu: 0; zynqmp_r5 bring-up: cổng AXI UART Lite = 4).
+set(EP_BRINGUP_GCS_PORT auto CACHE STRING "hw_bringup: serial index of the GUI (MAVLink) link, or auto")
 set(EP_BRINGUP_GNSS_PORT 1 CACHE STRING "hw_bringup: serial index of the GNSS receiver")
-target_compile_definitions(ep_product PRIVATE EP_BRINGUP_GCS_PORT=${EP_BRINGUP_GCS_PORT}
+if(EP_BRINGUP_GCS_PORT STREQUAL "auto")
+  set(_ep_gcs_port -2)   # hw::kGcsPortAuto
+else()
+  set(_ep_gcs_port ${EP_BRINGUP_GCS_PORT})
+endif()
+if(EP_XILINX_DEFINES MATCHES "EP_BRINGUP_")
+  message(WARNING "EP_BRINGUP_* trong EP_XILINX_DEFINES không có tác dụng: dùng -DEP_BRINGUP_GCS_PORT=... (CMake)")
+endif()
+target_compile_definitions(ep_product PRIVATE EP_BRINGUP_GCS_PORT=${_ep_gcs_port}
                                               EP_BRINGUP_GNSS_PORT=${EP_BRINGUP_GNSS_PORT})

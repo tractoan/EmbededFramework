@@ -188,10 +188,10 @@ r5_variant() {   # r5_variant <job> <cmake args...>
     fi
 }
 job_r5() { r5_variant r5; }
-# hw_bringup trên R5: 12 serial = PS UART0 + core mux (AXI), GUI = AXI UART Lite cổng 4, DI/DO = EMIO, 2 IMU = core
+# hw_bringup trên R5: 12 serial = PS UART0 + core mux (AXI), GUI = AXI UART Lite cổng 4 (tự chọn), DI/DO = EMIO, 2 IMU = core
 # giải mã HDLC (AXI-Lite + ngắt). Địa chỉ IP trong PL là giá trị minh họa (xparameters giả lập: tools/sim/r5).
 job_r5-bringup() {
-    r5_variant r5-bringup -DEP_PRODUCT=hw_bringup -DEP_BRINGUP_GCS_PORT=4 \
+    r5_variant r5-bringup -DEP_PRODUCT=hw_bringup \
         "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_MUX_ADDR=0x80020000u;EP_ZYNQMP_R5_IMU0_BASE=0x80030000u;EP_ZYNQMP_R5_IMU0_IRQ=121u;EP_ZYNQMP_R5_IMU1_BASE=0x80040000u;EP_ZYNQMP_R5_IMU1_IRQ=122u"
 }
 
