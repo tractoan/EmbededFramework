@@ -192,7 +192,7 @@ job_r5() { r5_variant r5; }
 # giải mã HDLC (AXI-Lite + ngắt). Địa chỉ IP trong PL là giá trị minh họa (xparameters giả lập: tools/sim/r5).
 job_r5-bringup() {
     r5_variant r5-bringup -DEP_PRODUCT=hw_bringup \
-        "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_MUX_ADDR=0x80020000u;EP_ZYNQMP_R5_IMU0_BASE=0x80030000u;EP_ZYNQMP_R5_IMU0_IRQ=121u;EP_ZYNQMP_R5_IMU1_BASE=0x80040000u;EP_ZYNQMP_R5_IMU1_IRQ=122u"
+        "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_XBAR_BASE=0x80020000u;EP_ZYNQMP_R5_IMU0_BASE=0x80030000u;EP_ZYNQMP_R5_IMU0_IRQ=121u;EP_ZYNQMP_R5_IMU1_BASE=0x80040000u;EP_ZYNQMP_R5_IMU1_IRQ=122u"
 }
 
 nios_variant() {   # nios_variant <job> <defines> <include flags>

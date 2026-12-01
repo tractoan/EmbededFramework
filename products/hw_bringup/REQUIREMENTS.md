@@ -179,6 +179,7 @@
 | 2026-11-26 | | SER-10: port Zynq UltraScale+ R5 (FreeRTOS) cho bring-up – 12 serial = PS UART0 + core mux (AXI, giá trị = số kênh), cổng GUI = AXI UART Lite (cổng logic 4), DI/DO = EMIO (15 in / 19 out), 2 IMU = core giải mã HDLC (AXI-Lite + ngắt, bản đồ thanh ghi đề xuất `imu_core_regs.hpp`). Chọn cổng GUI/GNSS lúc build: `EP_BRINGUP_GCS_PORT` / `EP_BRINGUP_GNSS_PORT`. |
 | 2026-12-01 | | Cổng GUI mặc định tự chọn theo board (`EP_BRINGUP_GCS_PORT=auto`: cổng đầu tiên có UART riêng) – trên Zynq R5 là AXI UART Lite (cổng 4) thay vì cổng 0 sau mux UART0. |
 | 2026-12-01 | | SER-10: trên Zynq R5, máy thu GNSS có UART riêng (AXI UART Lite #2, cổng 1) – không qua mux, nhận liên tục song song với loopback; chỉ các cổng loopback chung PS UART0 + mux. |
+| 2026-12-01 | | SER-10: core mux là ma trận hai chiều (16 core UART ↔ 20 cổng; thanh ghi A_RX[core], B_TX[cổng]); firmware nối GNSS ↔ UART Lite #2, GUI ↔ UART Lite #1 lúc khởi động và UART0 ↔ cổng loopback khi thử. Macro `EP_ZYNQMP_R5_UART_MUX_ADDR` đổi thành `EP_ZYNQMP_R5_UART_XBAR_BASE`. |
 | | | |
 
 ---

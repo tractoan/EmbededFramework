@@ -102,9 +102,13 @@ extern "C" {
 #endif
 
 // ---------------------------------------------------------------- Bring-up (EP_ZYNQMP_R5_BRINGUP = 1)
-// Mặc định theo design: các cổng LOOPBACK dùng chung PS UART0 qua core mux trong PL (thanh ghi AXI, giá trị = số
-// kênh = số cổng); mỗi cổng có luồng dữ liệu liên tục có UART RIÊNG: cổng GNSS (1) = AXI UART Lite thứ 2, cổng giao
-// diện (4) = AXI UART Lite thứ 1; DI/DO trên EMIO; 2 IMU qua core giải mã HDLC (AXI-Lite + ngắt,
+// Mặc định theo design: core mux trong PL là MA TRẬN hai chiều nối core UART (side A, 16) với cổng serial (side B, 20):
+//   thanh ghi A_RX[k] (k = core UART) = cổng side B có chân RX nối vào RX của core k
+//   thanh ghi B_TX[b] (b = cổng, nằm liền sau 16 thanh ghi A_RX) = core UART có TX nối ra TX của cổng b
+// Nối core k <-> cổng b (hai chiều): A_RX[k] = b, B_TX[b] = k (UartCrossbar::connect).
+// Cổng có luồng liên tục có UART riêng, firmware nối lúc khởi động: GNSS (cổng 1) <-> AXI UART Lite #2, giao diện
+// (cổng 4) <-> AXI UART Lite #1. Các cổng LOOPBACK dùng chung PS UART0: mỗi lần thử nối UART0 <-> cổng đó.
+// DI/DO trên EMIO; 2 IMU qua core giải mã HDLC (AXI-Lite + ngắt,
 // bản đồ thanh ghi: imu_core_regs.hpp). Địa chỉ/ngắt của IP trong PL BẮT BUỘC đặt bằng -D (từ xparameters.h).
 #if EP_ZYNQMP_R5_BRINGUP
 #ifndef EP_ZYNQMP_R5_SERIAL_COUNT
@@ -113,9 +117,35 @@ extern "C" {
 #ifndef EP_ZYNQMP_R5_SERIAL_UART
 #define EP_ZYNQMP_R5_SERIAL_UART EP_ZYNQMP_R5_KEY(XUARTPS, 0)   // UART PS dùng chung sau mux
 #endif
-#ifndef EP_ZYNQMP_R5_UART_MUX_ADDR
-#error "EP_ZYNQMP_R5_BRINGUP: đặt EP_ZYNQMP_R5_UART_MUX_ADDR = địa chỉ thanh ghi chọn kênh của core mux UART0"
+#ifdef EP_ZYNQMP_R5_UART_MUX_ADDR
+#error "EP_ZYNQMP_R5_UART_MUX_ADDR đã thay bằng EP_ZYNQMP_R5_UART_XBAR_BASE (base của ma trận A_RX/B_TX)"
 #endif
+#ifndef EP_ZYNQMP_R5_UART_XBAR_BASE
+#error "EP_ZYNQMP_R5_BRINGUP: đặt EP_ZYNQMP_R5_UART_XBAR_BASE = địa chỉ base AXI của core mux (thanh ghi A_RX[0])"
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_A_COUNT
+#define EP_ZYNQMP_R5_XBAR_A_COUNT 16u   // số core UART (side A) = số thanh ghi A_RX
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_B_COUNT
+#define EP_ZYNQMP_R5_XBAR_B_COUNT 20u   // số cổng serial (side B) = số thanh ghi B_TX
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_STRIDE
+#define EP_ZYNQMP_R5_XBAR_STRIDE 4u     // byte giữa hai thanh ghi liên tiếp
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_UART0
+#define EP_ZYNQMP_R5_XBAR_UART0 0u      // chỉ số side A của PS UART0 (UART chung của các cổng loopback)
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_UARTLITE
+#define EP_ZYNQMP_R5_XBAR_UARTLITE 1u   // chỉ số side A của AXI UART Lite #1 (giao diện)
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_UARTLITE2
+#define EP_ZYNQMP_R5_XBAR_UARTLITE2 2u  // chỉ số side A của AXI UART Lite #2 (GNSS)
+#endif
+#ifndef EP_ZYNQMP_R5_XBAR_PORT0
+#define EP_ZYNQMP_R5_XBAR_PORT0 0u      // cổng logic i = cổng side B (XBAR_PORT0 + i)
+#endif
+// (tùy chọn) EP_ZYNQMP_R5_XBAR_TX_IDLE: giá trị B_TX của cổng loopback vừa thử xong (ngắt TX của UART0 khỏi cổng đó).
+// Không đặt: TX của UART0 vẫn nối ra các cổng đã thử trước (vô hại cho kết quả: RX chỉ nhận từ cổng đang thử).
 // Cổng có UART riêng (không qua mux). Baudrate của AXI UART Lite cố định lúc tổng hợp IP (open() không đổi được).
 #ifndef EP_ZYNQMP_R5_UARTLITE_PORT
 #define EP_ZYNQMP_R5_UARTLITE_PORT 4    // cổng logic (0..11) dùng AXI UART Lite #1 (giao diện, cổng thứ 5); -1 = không
@@ -157,6 +187,14 @@ extern "C" {
 #define EP_ZYNQMP_R5_IMU1_IRQ 0u
 #endif
 static_assert(EP_ZYNQMP_R5_SERIAL_COUNT >= 1 && EP_ZYNQMP_R5_SERIAL_COUNT <= 16, "EP_ZYNQMP_R5_SERIAL_COUNT: 1..16");
+static_assert(EP_ZYNQMP_R5_XBAR_PORT0 + EP_ZYNQMP_R5_SERIAL_COUNT <= EP_ZYNQMP_R5_XBAR_B_COUNT,
+              "cổng logic vượt quá số cổng side B của core mux");
+static_assert(EP_ZYNQMP_R5_XBAR_UART0 < EP_ZYNQMP_R5_XBAR_A_COUNT && EP_ZYNQMP_R5_XBAR_UARTLITE < EP_ZYNQMP_R5_XBAR_A_COUNT &&
+                  EP_ZYNQMP_R5_XBAR_UARTLITE2 < EP_ZYNQMP_R5_XBAR_A_COUNT &&
+                  EP_ZYNQMP_R5_XBAR_UART0 != EP_ZYNQMP_R5_XBAR_UARTLITE &&
+                  EP_ZYNQMP_R5_XBAR_UART0 != EP_ZYNQMP_R5_XBAR_UARTLITE2 &&
+                  EP_ZYNQMP_R5_XBAR_UARTLITE != EP_ZYNQMP_R5_XBAR_UARTLITE2,
+              "chỉ số side A của các core UART phải khác nhau và < EP_ZYNQMP_R5_XBAR_A_COUNT");
 static_assert(static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) < static_cast<long>(EP_ZYNQMP_R5_SERIAL_COUNT) &&
                   static_cast<long>(EP_ZYNQMP_R5_UARTLITE2_PORT) < static_cast<long>(EP_ZYNQMP_R5_SERIAL_COUNT) &&
                   (static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) < 0 ||
@@ -510,16 +548,39 @@ private:
     bool ready_ = false;
 };
 
-// --------------------------------------------- core mux UART0 (PL, AXI)
-// Một thanh ghi: ghi số kênh (0..N-1) -> UART0 nối tới kênh đó.
+// ----------------------------------------- core mux = ma trận UART <-> cổng (PL, AXI)
+class UartCrossbar {
+public:
+    // Nối hai chiều core UART `uart` (side A) <-> cổng `port` (side B).
+    static void connect(u32 uart, u32 port) {
+        write(uart, port);                               // A_RX[uart] = port : RX của core <- chân RX của cổng
+        write(EP_ZYNQMP_R5_XBAR_A_COUNT + port, uart);   // B_TX[port] = uart : chân TX của cổng <- TX của core
+    }
+    static void set_tx(u32 port, u32 uart_or_idle) { write(EP_ZYNQMP_R5_XBAR_A_COUNT + port, uart_or_idle); }
+
+private:
+    static void write(u32 index, u32 value) {
+        Xil_Out32(static_cast<UINTPTR>(EP_ZYNQMP_R5_UART_XBAR_BASE) + index * EP_ZYNQMP_R5_XBAR_STRIDE, value);
+    }
+};
+
+// Các cổng loopback dùng chung PS UART0: "kênh" = cổng logic; select() nối UART0 <-> cổng đó trong ma trận.
 class UartChannelMux final : public ISerialMux {
 public:
     std::size_t channels() const override { return EP_ZYNQMP_R5_SERIAL_COUNT; }
     Status select(std::size_t channel) override {
         if (channel >= channels()) return Status::OutOfRange;
-        Xil_Out32(static_cast<UINTPTR>(EP_ZYNQMP_R5_UART_MUX_ADDR), static_cast<u32>(channel));
+#ifdef EP_ZYNQMP_R5_XBAR_TX_IDLE
+        if (current_ >= 0) UartCrossbar::set_tx(port_of(static_cast<std::size_t>(current_)), EP_ZYNQMP_R5_XBAR_TX_IDLE);
+#endif
+        UartCrossbar::connect(EP_ZYNQMP_R5_XBAR_UART0, port_of(channel));
+        current_ = static_cast<int>(channel);
         return Status::Ok;
     }
+
+private:
+    static u32 port_of(std::size_t logical) { return static_cast<u32>(EP_ZYNQMP_R5_XBAR_PORT0 + logical); }
+    int current_ = -1;   // chỉ đổi khi SerialPortBank giữ khóa nhóm mux
 };
 
 // ------------------------------------- core giải mã HDLC/SDLC của IMU (PL)
@@ -628,6 +689,13 @@ public:
         if (alarm_led_.present()) alarm_led_.configure(PinMode::Output);
         button_.configure(PinMode::InputPullUp);
 #if EP_ZYNQMP_R5_BRINGUP
+        // Cổng có UART riêng: nối cố định trong ma trận trước khi mở UART (UART0 nối khi thử từng cổng loopback).
+        if (static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) >= 0) {
+            UartCrossbar::connect(EP_ZYNQMP_R5_XBAR_UARTLITE, EP_ZYNQMP_R5_XBAR_PORT0 + EP_ZYNQMP_R5_UARTLITE_PORT);
+        }
+        if (static_cast<long>(EP_ZYNQMP_R5_UARTLITE2_PORT) >= 0) {
+            UartCrossbar::connect(EP_ZYNQMP_R5_XBAR_UARTLITE2, EP_ZYNQMP_R5_XBAR_PORT0 + EP_ZYNQMP_R5_UARTLITE2_PORT);
+        }
         for (std::size_t i = 0; i < EP_ZYNQMP_R5_DI_COUNT; ++i) {
             di_[i].bind(gpio_, gpio_ready_, EP_ZYNQMP_R5_EMIO_PIN0 + EP_ZYNQMP_R5_DI_EMIO + i);
             di_[i].configure(PinMode::Input);

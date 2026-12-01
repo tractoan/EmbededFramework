@@ -246,17 +246,22 @@ Target `zynqmp_r5_freertos` với tài nguyên bring-up của board `zynqmp_r5` 
 
 | Phần cứng | Cách nối trong design | Phía firmware |
 |---|---|---|
-| 10 cổng loopback (0, 2, 3, 5..11) | **PS UART0** + core mux trong PL, nối MỘT cổng mỗi lúc; chọn kênh bằng một thanh ghi AXI (ghi số kênh = số cổng) | dùng chung UART0; `SerialPortBank` thử lần lượt từng cổng, mỗi lần một giao dịch trọn vẹn |
-| Cổng GUI (MAVLink) | **AXI UART Lite #1**, cổng logic **4** (cổng thứ 5), không chạy loopback | sản phẩm **tự chọn** cổng có UART riêng đầu tiên (= 4; log `GUI link (MAVLink) on serial port 4 (auto)`); baudrate cố định lúc tổng hợp IP |
-| Máy thu GNSS | **AXI UART Lite #2**, cổng 1 (UART riêng, không qua mux) | nhận liên tục, song song với loopback các cổng khác; không có máy thu trong 5 s → cổng 1 chạy loopback trên chính UART của nó. Baudrate cố định lúc tổng hợp IP: lệnh đổi baud GNSS (`gnss.baud`, `SERIAL_CONTROL.baudrate`) không có tác dụng |
+| Core mux (PL) | ma trận hai chiều: side A = 16 core UART, side B = 20 cổng serial. `A_RX[k]` = cổng nối vào RX của core k; `B_TX[b]` (liền sau 16 thanh ghi A_RX) = core nối ra TX của cổng b | firmware nối core k ↔ cổng b bằng `A_RX[k] = b`, `B_TX[b] = k` |
+| 10 cổng loopback (0, 2, 3, 5..11) | **PS UART0** qua ma trận, một cổng mỗi lúc | dùng chung UART0; `SerialPortBank` thử lần lượt từng cổng, mỗi lần một giao dịch trọn vẹn |
+| Cổng GUI (MAVLink) | **AXI UART Lite #1** ↔ cổng logic **4** (cổng thứ 5) qua ma trận (nối lúc khởi động), không chạy loopback | sản phẩm **tự chọn** cổng có UART riêng đầu tiên (= 4; log `GUI link (MAVLink) on serial port 4 (auto)`); baudrate cố định lúc tổng hợp IP |
+| Máy thu GNSS | **AXI UART Lite #2** ↔ cổng 1 qua ma trận (nối lúc khởi động, giữ nguyên) | nhận liên tục, song song với loopback các cổng khác; không có máy thu trong 5 s → cổng 1 chạy loopback trên chính UART của nó. Baudrate cố định lúc tổng hợp IP: lệnh đổi baud GNSS (`gnss.baud`, `SERIAL_CONTROL.baudrate`) không có tác dụng |
 | 15 DI / 19 DO | **EMIO**: EMIO 0–14 input, EMIO 15–33 output (chân XGpioPs 78–92 / 93–111) | DO tắt hết lúc khởi động; LED cảnh báo mặc định tắt (EMIO dành cho DI/DO) |
 | 2 IMU SDLC/HDLC | core giải mã HDLC trong PL (cờ, bit-stuffing, FCS), khung đã giải mã qua **AXI-Lite + ngắt** | bản đồ thanh ghi đề xuất: [`imu_core_regs.hpp`](../../platform/hal/ports/zynqmp_r5/imu_core_regs.hpp); ISR chép khung rồi nhả cửa sổ; không có ngắt thì thăm dò |
 | Console CLI | PS UART1 | như `thermo_pro` |
 
 ```bash
-cmake -G Ninja -B build-r5 -DEP_TARGET=zynqmp_r5_freertos -DEP_PRODUCT=hw_bringup -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armr5-none-eabi.cmake -DEP_XILINX_BSP_DIR=<bsp>/psu_cortexr5_0 -DEP_XILINX_LINKER_SCRIPT=<app>/src/lscript.ld "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_MUX_ADDR=<địa chỉ thanh ghi mux>;EP_ZYNQMP_R5_IMU0_BASE=<base core IMU0>;EP_ZYNQMP_R5_IMU0_IRQ=<ID ngắt>;EP_ZYNQMP_R5_IMU1_BASE=<base core IMU1>;EP_ZYNQMP_R5_IMU1_IRQ=<ID ngắt>"
+cmake -G Ninja -B build-r5 -DEP_TARGET=zynqmp_r5_freertos -DEP_PRODUCT=hw_bringup -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/armr5-none-eabi.cmake -DEP_XILINX_BSP_DIR=<bsp>/psu_cortexr5_0 -DEP_XILINX_LINKER_SCRIPT=<app>/src/lscript.ld "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_XBAR_BASE=<base core mux>;EP_ZYNQMP_R5_IMU0_BASE=<base core IMU0>;EP_ZYNQMP_R5_IMU0_IRQ=<ID ngắt>;EP_ZYNQMP_R5_IMU1_BASE=<base core IMU1>;EP_ZYNQMP_R5_IMU1_IRQ=<ID ngắt>"
 ```
 
+Ma trận: `EP_ZYNQMP_R5_UART_XBAR_BASE` (bắt buộc, base AXI = thanh ghi A_RX[0]); mặc định có thể đổi: `EP_ZYNQMP_R5_XBAR_A_COUNT`
+(16), `_B_COUNT` (20), `_STRIDE` (4 byte), chỉ số side A `EP_ZYNQMP_R5_XBAR_UART0` (0) / `_UARTLITE` (1) / `_UARTLITE2` (2),
+`EP_ZYNQMP_R5_XBAR_PORT0` (cổng logic i = side B PORT0 + i), `EP_ZYNQMP_R5_XBAR_TX_IDLE` (tùy chọn: giá trị B_TX để ngắt TX
+của UART0 khỏi cổng loopback vừa thử).
 Cổng GUI chỉ định tay (nếu cần): `-DEP_BRINGUP_GCS_PORT=<số>` là tham số **CMake**, không đặt trong `EP_XILINX_DEFINES`; thư mục build cũ
 còn giữ giá trị `0` trong cache -> cấu hình lại với `-DEP_BRINGUP_GCS_PORT=auto` (hoặc xóa thư mục build).
 Địa chỉ và ID ngắt lấy từ `xparameters.h` của BSP (ví dụ `XPAR_<TÊN_IP>_BASEADDR`, `XPAR_FABRIC_<TÊN_IP>_..._INTR`;
