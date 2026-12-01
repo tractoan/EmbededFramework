@@ -102,8 +102,9 @@ extern "C" {
 #endif
 
 // ---------------------------------------------------------------- Bring-up (EP_ZYNQMP_R5_BRINGUP = 1)
-// Mặc định theo design: 12 cổng serial dùng chung PS UART0 qua core mux trong PL (thanh ghi AXI, giá trị = số
-// kênh), trừ cổng giao diện (AXI UART Lite); DI/DO trên EMIO; 2 IMU qua core giải mã HDLC (AXI-Lite + ngắt,
+// Mặc định theo design: các cổng LOOPBACK dùng chung PS UART0 qua core mux trong PL (thanh ghi AXI, giá trị = số
+// kênh = số cổng); mỗi cổng có luồng dữ liệu liên tục có UART RIÊNG: cổng GNSS (1) = AXI UART Lite thứ 2, cổng giao
+// diện (4) = AXI UART Lite thứ 1; DI/DO trên EMIO; 2 IMU qua core giải mã HDLC (AXI-Lite + ngắt,
 // bản đồ thanh ghi: imu_core_regs.hpp). Địa chỉ/ngắt của IP trong PL BẮT BUỘC đặt bằng -D (từ xparameters.h).
 #if EP_ZYNQMP_R5_BRINGUP
 #ifndef EP_ZYNQMP_R5_SERIAL_COUNT
@@ -115,11 +116,18 @@ extern "C" {
 #ifndef EP_ZYNQMP_R5_UART_MUX_ADDR
 #error "EP_ZYNQMP_R5_BRINGUP: đặt EP_ZYNQMP_R5_UART_MUX_ADDR = địa chỉ thanh ghi chọn kênh của core mux UART0"
 #endif
+// Cổng có UART riêng (không qua mux). Baudrate của AXI UART Lite cố định lúc tổng hợp IP (open() không đổi được).
 #ifndef EP_ZYNQMP_R5_UARTLITE_PORT
-#define EP_ZYNQMP_R5_UARTLITE_PORT 4    // cổng logic (0..11) nối AXI UART Lite thay vì mux: cổng thứ 5; -1 = không
+#define EP_ZYNQMP_R5_UARTLITE_PORT 4    // cổng logic (0..11) dùng AXI UART Lite #1 (giao diện, cổng thứ 5); -1 = không
 #endif
 #ifndef EP_ZYNQMP_R5_UARTLITE
 #define EP_ZYNQMP_R5_UARTLITE EP_ZYNQMP_R5_KEY(XUARTLITE, 0)
+#endif
+#ifndef EP_ZYNQMP_R5_UARTLITE2_PORT
+#define EP_ZYNQMP_R5_UARTLITE2_PORT 1   // cổng logic dùng AXI UART Lite #2 (máy thu GNSS); -1 = không
+#endif
+#ifndef EP_ZYNQMP_R5_UARTLITE2
+#define EP_ZYNQMP_R5_UARTLITE2 EP_ZYNQMP_R5_KEY(XUARTLITE, 1)
 #endif
 #ifndef EP_ZYNQMP_R5_EMIO_PIN0
 #define EP_ZYNQMP_R5_EMIO_PIN0 78u      // số chân XGpioPs của EMIO 0 (ZynqMP: bank 3 bắt đầu ở 78)
@@ -149,6 +157,11 @@ extern "C" {
 #define EP_ZYNQMP_R5_IMU1_IRQ 0u
 #endif
 static_assert(EP_ZYNQMP_R5_SERIAL_COUNT >= 1 && EP_ZYNQMP_R5_SERIAL_COUNT <= 16, "EP_ZYNQMP_R5_SERIAL_COUNT: 1..16");
+static_assert(static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) < static_cast<long>(EP_ZYNQMP_R5_SERIAL_COUNT) &&
+                  static_cast<long>(EP_ZYNQMP_R5_UARTLITE2_PORT) < static_cast<long>(EP_ZYNQMP_R5_SERIAL_COUNT) &&
+                  (static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) < 0 ||
+                   static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) != static_cast<long>(EP_ZYNQMP_R5_UARTLITE2_PORT)),
+              "EP_ZYNQMP_R5_UARTLITE_PORT / _UARTLITE2_PORT: chỉ số cổng khác nhau, < EP_ZYNQMP_R5_SERIAL_COUNT");
 static_assert(EP_ZYNQMP_R5_CONSOLE_UART != EP_ZYNQMP_R5_SERIAL_UART,
               "console và các cổng sau mux không được dùng chung một PS UART (đổi EP_ZYNQMP_R5_CONSOLE_UART)");
 static_assert(EP_ZYNQMP_R5_DI_COUNT <= 32 && EP_ZYNQMP_R5_DO_COUNT <= 32, "DI/DO: tối đa 32 kênh mỗi loại");
@@ -657,10 +670,15 @@ public:
     std::size_t serial_count() const override { return EP_ZYNQMP_R5_SERIAL_COUNT; }
     IUart* serial(std::size_t i) override {
         if (i >= EP_ZYNQMP_R5_SERIAL_COUNT) return nullptr;
-        return is_uartlite(i) ? static_cast<IUart*>(&uartlite_) : &serial_uart_;
+        if (is_port(i, EP_ZYNQMP_R5_UARTLITE_PORT)) return &uartlite_;
+        if (is_port(i, EP_ZYNQMP_R5_UARTLITE2_PORT)) return &uartlite2_;
+        return &serial_uart_;   // cổng loopback: UART0 chung, sau mux
     }
     ISerialMux* serial_mux(std::size_t i, std::size_t& channel) override {
-        if (i >= EP_ZYNQMP_R5_SERIAL_COUNT || is_uartlite(i)) return nullptr;
+        if (i >= EP_ZYNQMP_R5_SERIAL_COUNT || is_port(i, EP_ZYNQMP_R5_UARTLITE_PORT) ||
+            is_port(i, EP_ZYNQMP_R5_UARTLITE2_PORT)) {
+            return nullptr;   // UART riêng
+        }
         channel = i;   // kênh mux = số cổng
         return &mux_;
     }
@@ -690,11 +708,10 @@ private:
     PsGpio button_{gpio_, gpio_ready_, EP_ZYNQMP_R5_BUTTON};
     PsUart console_{static_cast<Key>(EP_ZYNQMP_R5_CONSOLE_UART)};
 #if EP_ZYNQMP_R5_BRINGUP
-    static constexpr bool is_uartlite(std::size_t i) {
-        return static_cast<long>(EP_ZYNQMP_R5_UARTLITE_PORT) >= 0 && i == static_cast<std::size_t>(EP_ZYNQMP_R5_UARTLITE_PORT);
-    }
+    static constexpr bool is_port(std::size_t i, long port) { return port >= 0 && i == static_cast<std::size_t>(port); }
     PsUart serial_uart_{static_cast<Key>(EP_ZYNQMP_R5_SERIAL_UART)};   // chung cho mọi cổng sau mux
-    AxiUartLite uartlite_{static_cast<Key>(EP_ZYNQMP_R5_UARTLITE)};
+    AxiUartLite uartlite_{static_cast<Key>(EP_ZYNQMP_R5_UARTLITE)};    // giao diện
+    AxiUartLite uartlite2_{static_cast<Key>(EP_ZYNQMP_R5_UARTLITE2)};  // máy thu GNSS
     UartChannelMux mux_;
     PsGpio di_[EP_ZYNQMP_R5_DI_COUNT > 0 ? EP_ZYNQMP_R5_DI_COUNT : 1];
     PsGpio do_[EP_ZYNQMP_R5_DO_COUNT > 0 ? EP_ZYNQMP_R5_DO_COUNT : 1];

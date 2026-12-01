@@ -49,7 +49,7 @@
 | SER-07 | Chu kỳ và thời gian chờ loopback cấu hình được lúc chạy. | `ser.period_ms` = 200, `ser.timeout_ms` = 50 | Đã làm |
 | SER-08 | Hỗ trợ RS485 2 dây: tự nghe lại (echo) hoặc nối chéo từng cặp cổng. | không cặp nào; giắc TX→RX từng cổng | Đã làm |
 | SER-09 | Báo người vận hành khi một cổng đổi PASS ↔ FAIL, chống báo dồn dập khi cổng chập chờn. | tối đa 1 thông báo / 5 s / cổng | Đã làm |
-| SER-10 | Board mà nhiều cổng dùng chung MỘT UART qua bộ chọn kênh (Zynq R5: PS UART0 + core mux): thử loopback lần lượt từng cổng; cổng GNSS (Stream) giữ kênh khi có máy thu, các cổng khác ngừng thử. | mỗi lần thử: chọn kênh → bỏ byte cũ → gửi → chờ phản hồi | Đã làm |
+| SER-10 | Board mà các cổng loopback dùng chung MỘT UART qua bộ chọn kênh (Zynq R5: PS UART0 + core mux): thử lần lượt từng cổng. Cổng có luồng dữ liệu liên tục (GNSS, GUI) có UART riêng. | mỗi lần thử: chọn kênh → bỏ byte cũ → gửi → chờ phản hồi; GNSS = AXI UART Lite #2 (cổng 1), GUI = AXI UART Lite #1 (cổng 4) | Đã làm |
 | SER-10 | _(thêm yêu cầu mới ở đây)_ | | |
 
 **Cần điền:** cổng nào là RS232, cổng nào RS485 (2 dây / 4 dây), tên thiết bị Linux tương ứng → mục 7.
@@ -178,6 +178,7 @@
 | 2026-11-25 | | MAV-01, MAV-02: chuyển sang **MAVLink v1** của framework; bản tin riêng đổi ID 62000–62005 → 180–185 (v1: msgid 8 bit), `IO_STATUS.output_state` thành trường thường (v1 không có trường mở rộng); firmware dùng kiểu bản tin do mavgen sinh. Sửa `SERIAL_CONTROL` device GPS1 = 2 (trước đây gửi/nhận 1 = TELEM2). GUI cũ (v2) phải sinh lại mã từ `bringup.xml`. |
 | 2026-11-26 | | SER-10: port Zynq UltraScale+ R5 (FreeRTOS) cho bring-up – 12 serial = PS UART0 + core mux (AXI, giá trị = số kênh), cổng GUI = AXI UART Lite (cổng logic 4), DI/DO = EMIO (15 in / 19 out), 2 IMU = core giải mã HDLC (AXI-Lite + ngắt, bản đồ thanh ghi đề xuất `imu_core_regs.hpp`). Chọn cổng GUI/GNSS lúc build: `EP_BRINGUP_GCS_PORT` / `EP_BRINGUP_GNSS_PORT`. |
 | 2026-12-01 | | Cổng GUI mặc định tự chọn theo board (`EP_BRINGUP_GCS_PORT=auto`: cổng đầu tiên có UART riêng) – trên Zynq R5 là AXI UART Lite (cổng 4) thay vì cổng 0 sau mux UART0. |
+| 2026-12-01 | | SER-10: trên Zynq R5, máy thu GNSS có UART riêng (AXI UART Lite #2, cổng 1) – không qua mux, nhận liên tục song song với loopback; chỉ các cổng loopback chung PS UART0 + mux. |
 | | | |
 
 ---

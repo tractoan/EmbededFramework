@@ -246,9 +246,9 @@ Target `zynqmp_r5_freertos` với tài nguyên bring-up của board `zynqmp_r5` 
 
 | Phần cứng | Cách nối trong design | Phía firmware |
 |---|---|---|
-| 12 cổng serial | **PS UART0** + core mux trong PL, nối MỘT cổng mỗi lúc; chọn kênh bằng một thanh ghi AXI (ghi số kênh 0..11) | mọi cổng (trừ cổng GUI) dùng chung UART0; `SerialPortBank` thử lần lượt từng cổng, mỗi lần một giao dịch trọn vẹn |
-| Cổng GUI (MAVLink) | **AXI UART Lite**, cổng logic **4** (cổng thứ 5), không chạy loopback | sản phẩm **tự chọn** cổng có UART riêng đầu tiên (= 4; log `GUI link (MAVLink) on serial port 4 (auto)`); baudrate cố định lúc tổng hợp IP |
-| Máy thu GNSS | qua mux, cổng 1 | 5 s đầu mux giữ kênh GNSS; có máy thu → mux giữ kênh đó luôn, các cổng loopback qua mux **ngừng thử** (đếm `skipped`); không có → cổng 1 vào vòng loopback |
+| 10 cổng loopback (0, 2, 3, 5..11) | **PS UART0** + core mux trong PL, nối MỘT cổng mỗi lúc; chọn kênh bằng một thanh ghi AXI (ghi số kênh = số cổng) | dùng chung UART0; `SerialPortBank` thử lần lượt từng cổng, mỗi lần một giao dịch trọn vẹn |
+| Cổng GUI (MAVLink) | **AXI UART Lite #1**, cổng logic **4** (cổng thứ 5), không chạy loopback | sản phẩm **tự chọn** cổng có UART riêng đầu tiên (= 4; log `GUI link (MAVLink) on serial port 4 (auto)`); baudrate cố định lúc tổng hợp IP |
+| Máy thu GNSS | **AXI UART Lite #2**, cổng 1 (UART riêng, không qua mux) | nhận liên tục, song song với loopback các cổng khác; không có máy thu trong 5 s → cổng 1 chạy loopback trên chính UART của nó. Baudrate cố định lúc tổng hợp IP: lệnh đổi baud GNSS (`gnss.baud`, `SERIAL_CONTROL.baudrate`) không có tác dụng |
 | 15 DI / 19 DO | **EMIO**: EMIO 0–14 input, EMIO 15–33 output (chân XGpioPs 78–92 / 93–111) | DO tắt hết lúc khởi động; LED cảnh báo mặc định tắt (EMIO dành cho DI/DO) |
 | 2 IMU SDLC/HDLC | core giải mã HDLC trong PL (cờ, bit-stuffing, FCS), khung đã giải mã qua **AXI-Lite + ngắt** | bản đồ thanh ghi đề xuất: [`imu_core_regs.hpp`](../../platform/hal/ports/zynqmp_r5/imu_core_regs.hpp); ISR chép khung rồi nhả cửa sổ; không có ngắt thì thăm dò |
 | Console CLI | PS UART1 | như `thermo_pro` |
@@ -260,8 +260,9 @@ cmake -G Ninja -B build-r5 -DEP_TARGET=zynqmp_r5_freertos -DEP_PRODUCT=hw_bringu
 Cổng GUI chỉ định tay (nếu cần): `-DEP_BRINGUP_GCS_PORT=<số>` là tham số **CMake**, không đặt trong `EP_XILINX_DEFINES`; thư mục build cũ
 còn giữ giá trị `0` trong cache -> cấu hình lại với `-DEP_BRINGUP_GCS_PORT=auto` (hoặc xóa thư mục build).
 Địa chỉ và ID ngắt lấy từ `xparameters.h` của BSP (ví dụ `XPAR_<TÊN_IP>_BASEADDR`, `XPAR_FABRIC_<TÊN_IP>_..._INTR`;
-IRQ_F2P[0..7] = 121..128). BSP phải có driver `uartlite` (Vitis tự thêm khi design có AXI UART Lite). Các macro khác
-(đều có mặc định như bảng trên, đổi bằng `-D`): `EP_ZYNQMP_R5_UARTLITE_PORT` (-1 = không có), `EP_ZYNQMP_R5_UARTLITE`,
+IRQ_F2P[0..7] = 121..128). BSP phải có driver `uartlite` (Vitis tự thêm khi design có AXI UART Lite); `XPAR_XUARTLITE_0/1_*` theo thứ tự instance trong design. Các macro khác
+(đều có mặc định như bảng trên, đổi bằng `-D`): `EP_ZYNQMP_R5_UARTLITE_PORT` / `EP_ZYNQMP_R5_UARTLITE` (GUI, -1 = không có),
+`EP_ZYNQMP_R5_UARTLITE2_PORT` / `EP_ZYNQMP_R5_UARTLITE2` (GNSS, -1 = không có),
 `EP_ZYNQMP_R5_SERIAL_UART`, `EP_ZYNQMP_R5_SERIAL_COUNT`, `EP_ZYNQMP_R5_DI_EMIO` / `_DI_COUNT`, `EP_ZYNQMP_R5_DO_EMIO` /
 `_DO_COUNT`, `EP_ZYNQMP_R5_EMIO_PIN0`, `EP_ZYNQMP_R5_LED_ALARM`. Sản phẩm yêu cầu 20 DI / 20 DO: board có 15 / 19 thì
 dùng đúng số đó (log cảnh báo lúc khởi động). Không có UDP (R5 chưa có port mạng). Job CI: `tools/ci/verify.sh r5-bringup`.

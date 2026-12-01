@@ -188,7 +188,7 @@ r5_variant() {   # r5_variant <job> <cmake args...>
     fi
 }
 job_r5() { r5_variant r5; }
-# hw_bringup trên R5: 12 serial = PS UART0 + core mux (AXI), GUI = AXI UART Lite cổng 4 (tự chọn), DI/DO = EMIO, 2 IMU = core
+# hw_bringup trên R5: cổng loopback = PS UART0 + core mux (AXI), GUI = AXI UART Lite #1 cổng 4 (tự chọn), GNSS = AXI UART Lite #2 cổng 1, DI/DO = EMIO, 2 IMU = core
 # giải mã HDLC (AXI-Lite + ngắt). Địa chỉ IP trong PL là giá trị minh họa (xparameters giả lập: tools/sim/r5).
 job_r5-bringup() {
     r5_variant r5-bringup -DEP_PRODUCT=hw_bringup \
