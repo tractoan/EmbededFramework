@@ -149,6 +149,8 @@ extern "C" {
 #define EP_ZYNQMP_R5_IMU1_IRQ 0u
 #endif
 static_assert(EP_ZYNQMP_R5_SERIAL_COUNT >= 1 && EP_ZYNQMP_R5_SERIAL_COUNT <= 16, "EP_ZYNQMP_R5_SERIAL_COUNT: 1..16");
+static_assert(EP_ZYNQMP_R5_CONSOLE_UART != EP_ZYNQMP_R5_SERIAL_UART,
+              "console và các cổng sau mux không được dùng chung một PS UART (đổi EP_ZYNQMP_R5_CONSOLE_UART)");
 static_assert(EP_ZYNQMP_R5_DI_COUNT <= 32 && EP_ZYNQMP_R5_DO_COUNT <= 32, "DI/DO: tối đa 32 kênh mỗi loại");
 static_assert(EP_ZYNQMP_R5_DI_EMIO + EP_ZYNQMP_R5_DI_COUNT <= EP_ZYNQMP_R5_DO_EMIO ||
                   EP_ZYNQMP_R5_DO_EMIO + EP_ZYNQMP_R5_DO_COUNT <= EP_ZYNQMP_R5_DI_EMIO,
