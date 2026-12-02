@@ -3,6 +3,9 @@
 #include "linux/gpio_uapi.hpp"
 
 #include <fcntl.h>
+#include <linux/can.h>
+#include <linux/can/error.h>
+#include <linux/can/raw.h>
 #include <linux/if.h>   // struct ifreq (không dùng <net/if.h>: trùng tiền tố lớp net/ với luật phân lớp)
 #include <linux/if_packet.h>
 #include <linux/sockios.h>
@@ -324,6 +327,112 @@ Status LinuxHdlc::write_frame(const std::uint8_t* data, std::size_t len, std::ui
     if (fd < 0) return Status::NotSupported;
     if (!wait_fd(fd, POLLOUT, timeout_ms)) return Status::Timeout;
     return ::write(fd, data, len) == static_cast<ssize_t>(len) ? Status::Ok : Status::Error;
+}
+
+// ------------------------------------------------------------------ CAN
+core::Status LinuxCan::open(const CanConfig& cfg) {
+    close();
+    const int fd = ::socket(PF_CAN, SOCK_RAW | SOCK_CLOEXEC, CAN_RAW);
+    if (fd < 0) {
+        if (errno != last_err_) warn("socket(PF_CAN)", ifname_);
+        last_err_ = errno;
+        return Status::NotSupported;
+    }
+    ifreq ifr{};
+    std::strncpy(ifr.ifr_name, ifname_.c_str(), IFNAMSIZ - 1);
+    sockaddr_can addr{};
+    addr.can_family  = AF_CAN;
+    addr.can_ifindex = ::ioctl(fd, SIOCGIFINDEX, &ifr) == 0 ? ifr.ifr_ifindex : 0;
+    if (addr.can_ifindex == 0 || ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        const int err = errno != 0 ? errno : ENODEV;
+        if (err != last_err_) warn("bind", ifname_);
+        last_err_ = err;
+        ::close(fd);
+        return Status::NotFound;
+    }
+    last_err_ = 0;
+    const can_err_mask_t errs = CAN_ERR_BUSOFF | CAN_ERR_CRTL | CAN_ERR_RESTARTED | CAN_ERR_ACK;
+    ::setsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &errs, sizeof(errs));
+    (void)cfg;   // bitrate: cấu hình bằng "ip link" (xem linux_peripherals.hpp)
+    state_ = static_cast<std::uint8_t>(CanBusState::Active);
+    fd_    = fd;
+    return Status::Ok;
+}
+
+void LinuxCan::close() {
+    const int fd = fd_.exchange(-1);
+    if (fd >= 0) ::close(fd);
+    state_ = static_cast<std::uint8_t>(CanBusState::Stopped);
+}
+
+core::Status LinuxCan::write(const CanFrame& f, std::uint32_t timeout_ms) {
+    const int fd = fd_.load();
+    if (fd < 0) return Status::NotSupported;
+    if (state_.load() == static_cast<std::uint8_t>(CanBusState::BusOff)) return Status::Error;
+    pollfd p{fd, POLLOUT, 0};
+    if (::poll(&p, 1, static_cast<int>(timeout_ms)) <= 0) return Status::Timeout;
+    can_frame cf{};
+    cf.can_id = (f.extended ? (f.id & CAN_EFF_MASK) | CAN_EFF_FLAG : f.id & CAN_SFF_MASK) | (f.rtr ? CAN_RTR_FLAG : 0u);
+    cf.can_dlc = f.len > 8 ? 8 : f.len;
+    std::memcpy(cf.data, f.data, cf.can_dlc);
+    const ssize_t n = ::write(fd, &cf, sizeof(cf));
+    if (n == static_cast<ssize_t>(sizeof(cf))) return Status::Ok;
+    return errno == ENOBUFS || errno == EAGAIN ? Status::Busy : Status::Error;
+}
+
+core::Status LinuxCan::read(CanFrame& f, std::uint32_t timeout_ms) {
+    const int fd = fd_.load();
+    if (fd < 0) return Status::NotSupported;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, left.count() > 0 ? static_cast<int>(left.count()) : 0) <= 0) return Status::Timeout;
+        can_frame cf{};
+        if (::read(fd, &cf, sizeof(cf)) != static_cast<ssize_t>(sizeof(cf))) return Status::Error;
+        if (cf.can_id & CAN_ERR_FLAG) {   // khung lỗi: cập nhật trạng thái, đọc tiếp
+            on_error_frame(cf.data, cf.can_id);
+            continue;
+        }
+        f.extended = (cf.can_id & CAN_EFF_FLAG) != 0;
+        f.rtr      = (cf.can_id & CAN_RTR_FLAG) != 0;
+        f.id       = cf.can_id & (f.extended ? CAN_EFF_MASK : CAN_SFF_MASK);
+        f.len      = cf.can_dlc > 8 ? 8 : cf.can_dlc;
+        std::memcpy(f.data, cf.data, f.len);
+        return Status::Ok;
+    }
+}
+
+void LinuxCan::on_error_frame(const std::uint8_t* d, std::uint32_t id) {
+    if (id & CAN_ERR_BUSOFF) {
+        state_ = static_cast<std::uint8_t>(CanBusState::BusOff);
+    } else if (id & CAN_ERR_RESTARTED) {
+        state_ = static_cast<std::uint8_t>(CanBusState::Active);
+    } else if (id & CAN_ERR_CRTL) {
+        if (d[1] & (CAN_ERR_CRTL_TX_PASSIVE | CAN_ERR_CRTL_RX_PASSIVE)) {
+            state_ = static_cast<std::uint8_t>(CanBusState::Passive);
+        } else if (d[1] & (CAN_ERR_CRTL_TX_WARNING | CAN_ERR_CRTL_RX_WARNING)) {
+            state_ = static_cast<std::uint8_t>(CanBusState::Warning);
+        }
+#ifdef CAN_ERR_CRTL_ACTIVE
+        if (d[1] & CAN_ERR_CRTL_ACTIVE) state_ = static_cast<std::uint8_t>(CanBusState::Active);
+#endif
+    }
+#ifdef CAN_ERR_CNT
+    if (id & CAN_ERR_CNT) {
+        tec_ = d[6];
+        rec_ = d[7];
+    }
+#endif
+}
+
+CanStatus LinuxCan::status() const {
+    CanStatus s;
+    s.state     = static_cast<CanBusState>(state_.load());
+    s.tx_errors = tec_.load();
+    s.rx_errors = rec_.load();
+    s.bitrate   = 0;   // do "ip link" đặt, firmware không đọc
+    return s;
 }
 
 }  // namespace hal::linux_cpu

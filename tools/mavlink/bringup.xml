@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!--
   Dialect MAVLink của firmware bring-up phần cứng (products/hw_bringup).
-  Giao thức: MAVLink **v1** (msgid 8 bit -> ID riêng 180..185; không dùng trường mở rộng).
+  Giao thức: MAVLink **v1** (msgid 8 bit -> ID riêng 180..186; không dùng trường mở rộng).
   Firmware và phần mềm giao diện sinh mã từ file này bằng mavgen (C, C#, Python, Java...):
       tools/mavlink/generate_c.sh                       (mã C của firmware: communication/mavlink/dialects/bringup/generated)
       mavgen.py (lang CS, wire protocol 1.0) bringup.xml (vd. giao diện C#)
@@ -12,7 +12,7 @@
   Dữ liệu firmware -> giao diện:
     BRINGUP_STATUS (1 Hz), SERIAL_LOOPBACK_STATUS (ser.report_ms), IO_STATUS (khi đổi + io.report_ms),
     GNSS_FIX + GPS_RAW_INT (mỗi chu kỳ đo của máy thu, giải mã từ NMEA GGA/RMC),
-    IMU_DATA (imu.rate_hz, mỗi IMU một bản tin), SERIAL_CONTROL [device=GPS1, flags=REPLY] (dữ liệu máy thu GNSS),
+    IMU_DATA (imu.rate_hz, mỗi IMU một bản tin), CAN_LOOPBACK_STATUS (can.report_ms), SERIAL_CONTROL [device=GPS1, flags=REPLY] (dữ liệu máy thu GNSS),
     STATUSTEXT (sự kiện), HEARTBEAT (1 Hz).
   Giao diện -> firmware:
     OUTPUT_SET, COMMAND_LONG(MAV_CMD_DO_SET_RELAY: param1=kênh, param2=0/1),
@@ -61,6 +61,26 @@
       <entry value="3" name="BRINGUP_OUTPUT_STATE_COMMAND_TIMEOUT"><description>Deadman expired: all outputs off until the next command.</description></entry>
       <entry value="4" name="BRINGUP_OUTPUT_STATE_STALLED"><description>Forced safe by the supervisor: arm again.</description></entry>
       <entry value="5" name="BRINGUP_OUTPUT_STATE_SHUTDOWN"><description>Firmware is stopping.</description></entry>
+    </enum>
+    <enum name="BRINGUP_CAN_RESULT">
+      <entry value="0" name="BRINGUP_CAN_RESULT_NONE"><description>Not tested yet.</description></entry>
+      <entry value="1" name="BRINGUP_CAN_RESULT_PASS"><description>The loopback device returned the test frame unchanged.</description></entry>
+      <entry value="2" name="BRINGUP_CAN_RESULT_TIMEOUT"><description>No answer within can.timeout_ms.</description></entry>
+      <entry value="3" name="BRINGUP_CAN_RESULT_MISMATCH"><description>Answer with different data or an unexpected ID (can.rx_id).</description></entry>
+      <entry value="4" name="BRINGUP_CAN_RESULT_OPEN_ERROR"><description>The CAN controller could not be opened (bit timing, driver).</description></entry>
+      <entry value="5" name="BRINGUP_CAN_RESULT_BUS_OFF"><description>The controller is bus-off.</description></entry>
+      <entry value="6" name="BRINGUP_CAN_RESULT_TX_ERROR"><description>The test frame could not be queued for transmission.</description></entry>
+    </enum>
+    <enum name="BRINGUP_CAN_BUS_STATE">
+      <entry value="0" name="BRINGUP_CAN_BUS_STATE_ERROR_ACTIVE"><description>Error active.</description></entry>
+      <entry value="1" name="BRINGUP_CAN_BUS_STATE_WARNING"><description>Error counter above 96.</description></entry>
+      <entry value="2" name="BRINGUP_CAN_BUS_STATE_ERROR_PASSIVE"><description>Error counter above 127.</description></entry>
+      <entry value="3" name="BRINGUP_CAN_BUS_STATE_BUS_OFF"><description>Bus off.</description></entry>
+      <entry value="4" name="BRINGUP_CAN_BUS_STATE_STOPPED"><description>Controller not running.</description></entry>
+    </enum>
+    <enum name="BRINGUP_CAN_FLAGS" bitmask="true">
+      <entry value="1" name="BRINGUP_CAN_FLAGS_ENABLED"><description>The loopback test is running (can.enable).</description></entry>
+      <entry value="2" name="BRINGUP_CAN_FLAGS_PRESENT"><description>The board has the CAN controller.</description></entry>
     </enum>
   </enums>
   <messages>
@@ -133,6 +153,24 @@
       <field type="uint8_t" name="fix_quality">GGA fix quality: 0 none, 1 GPS, 2 DGPS, 4 RTK fixed, 5 RTK float, 6 estimated.</field>
       <field type="uint8_t" name="satellites">Satellites used in the solution.</field>
       <field type="uint8_t" name="flags" enum="BRINGUP_GNSS_FIX_FLAGS" display="bitmask">Validity flags.</field>
+    </message>
+    <message id="186" name="CAN_LOOPBACK_STATUS">
+      <description>CAN0 test through an external loopback device that sends back every frame it receives.</description>
+      <field type="uint32_t" name="time_boot_ms" units="ms">Time since boot.</field>
+      <field type="uint32_t" name="pass_count">Passed tests.</field>
+      <field type="uint32_t" name="fail_count">Failed tests.</field>
+      <field type="uint32_t" name="tx_frames">Test frames sent.</field>
+      <field type="uint32_t" name="rx_frames">Frames received.</field>
+      <field type="uint32_t" name="foreign_frames">Received frames that were not an answer to a test frame.</field>
+      <field type="uint32_t" name="bitrate" units="bit/s">Bitrate set in the controller (0: configured outside the firmware).</field>
+      <field type="uint32_t" name="tx_id">Identifier of the test frames (above 0x7FF: 29-bit).</field>
+      <field type="uint32_t" name="last_rx_id">Identifier of the last received frame.</field>
+      <field type="uint16_t" name="latency_ms" units="ms">Round-trip time of the last passed test.</field>
+      <field type="uint8_t" name="result" enum="BRINGUP_CAN_RESULT">Result of the last test.</field>
+      <field type="uint8_t" name="bus_state" enum="BRINGUP_CAN_BUS_STATE">Controller error state.</field>
+      <field type="uint8_t" name="tx_error_count">Transmit error counter (TEC).</field>
+      <field type="uint8_t" name="rx_error_count">Receive error counter (REC).</field>
+      <field type="uint8_t" name="flags" enum="BRINGUP_CAN_FLAGS" display="bitmask">Status flags.</field>
     </message>
   </messages>
 </mavlink>

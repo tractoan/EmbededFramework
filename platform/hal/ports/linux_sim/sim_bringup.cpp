@@ -223,6 +223,14 @@ SimBringupHw::SimBringupHw() {
     for (std::size_t i = 0; i < kHdlc; ++i) {
         hdlc_[i].reset(new SimHdlcImu(static_cast<std::uint8_t>(i), ((imuoff >> i) & 1u) == 0));
     }
+    const char* can = std::getenv("EP_SIM_CAN0");
+    const std::string cm = can != nullptr ? can : "echo";
+    if (cm != "none") {
+        can_.reset(new SimCan(cm == "silent"    ? SimCan::Mode::Silent
+                              : cm == "corrupt" ? SimCan::Mode::Corrupt
+                              : cm == "busoff"  ? SimCan::Mode::BusOff
+                                                : SimCan::Mode::Echo));
+    }
     for (std::size_t i = 0; i < kSerials; ++i) {
         char var[24];
         std::snprintf(var, sizeof(var), "EP_SIM_SERIAL%u", static_cast<unsigned>(i));
@@ -244,6 +252,66 @@ SimBringupHw::SimBringupHw() {
             serials_[i].reset(new SimLoopUart(SimLoopUart::Mode::Loop));
         }
     }
+}
+
+// ------------------------------------------------------------------ CAN
+core::Status SimCan::open(const CanConfig& cfg) {
+    CanTiming t;   // như bộ điều khiển CAN của Zynq PS: clock 100 MHz
+    if (!can_bit_timing(100000000u, cfg.bitrate, t)) return core::Status::InvalidArg;
+    std::lock_guard<std::mutex> g(m_);
+    open_    = true;
+    bitrate_ = t.actual;
+    head_ = count_ = 0;
+    return core::Status::Ok;
+}
+
+void SimCan::close() {
+    std::lock_guard<std::mutex> g(m_);
+    open_ = false;
+}
+
+core::Status SimCan::write(const CanFrame& f, std::uint32_t /*timeout_ms*/) {
+    std::unique_lock<std::mutex> lk(m_);
+    if (!open_) return core::Status::NotSupported;
+    if (mode_ == Mode::BusOff) {
+        tec_ = 255;
+        return core::Status::Error;
+    }
+    if (mode_ == Mode::Silent) {   // không ai ACK: bộ điều khiển thật tăng TEC tới error-passive
+        if (tec_ < 128) tec_ = static_cast<std::uint8_t>(tec_ + 8);
+        return core::Status::Ok;
+    }
+    if (count_ == kQueue) return core::Status::Ok;   // thiết bị echo chậm: khung mất
+    CanFrame e = f;
+    if (mode_ == Mode::Corrupt && e.len > 2) e.data[2] ^= 0x10;
+    q_[(head_ + count_) % kQueue] = e;
+    ++count_;
+    lk.unlock();
+    cv_.notify_all();
+    return core::Status::Ok;
+}
+
+core::Status SimCan::read(CanFrame& f, std::uint32_t timeout_ms) {
+    std::unique_lock<std::mutex> lk(m_);
+    if (!open_) return core::Status::NotSupported;
+    if (!cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return count_ > 0; })) return core::Status::Timeout;
+    f     = q_[head_];
+    head_ = (head_ + 1) % kQueue;
+    --count_;
+    return core::Status::Ok;
+}
+
+CanStatus SimCan::status() const {
+    std::lock_guard<std::mutex> g(m_);
+    CanStatus s;
+    s.tx_errors = tec_;
+    s.bitrate   = bitrate_;
+    s.state     = !open_ ? CanBusState::Stopped
+                : tec_ >= 255 ? CanBusState::BusOff
+                : tec_ >= 128 ? CanBusState::Passive
+                : tec_ >= 96  ? CanBusState::Warning
+                              : CanBusState::Active;
+    return s;
 }
 
 void SimBringupHw::init() {

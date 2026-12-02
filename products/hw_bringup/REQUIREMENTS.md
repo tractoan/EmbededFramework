@@ -102,12 +102,23 @@
 
 ---
 
+## 5b. CAN (PS CAN0)
+
+| Mã | Yêu cầu | Thông số | Trạng thái |
+|---|---|---|---|
+| CAN-01 | Kiểm tra CAN0 qua **thiết bị CAN loopback** ngoài (thiết bị gửi trả mọi khung nhận được): gửi khung thử, chờ nhận lại đúng dữ liệu. | khung 8 byte: `0xCA`, seq, mẫu LFSR, CRC16; mỗi `can.period_ms` = 200 ms, chờ `can.timeout_ms` = 50 ms (+ thời gian truyền) | Đã làm |
+| CAN-02 | Tốc độ bus cấu hình được lúc chạy. | `can.bitrate` = **78850** bit/s (Zynq: bit timing tự tính từ clock CAN 100 MHz -> 78 802 bit/s, −0,06 %); Linux: đặt bằng `ip link` | Đã làm |
+| CAN-03 | ID khung thử và ID mong đợi của khung trả về cấu hình được. | `can.tx_id` = 0x123 (> 0x7FF: 29 bit), `can.rx_id` = −1 (mọi ID) | Đã làm |
+| CAN-04 | Phân loại kết quả: PASS / TIMEOUT / MISMATCH (sai dữ liệu hoặc ID) / OPEN-ERR / BUS-OFF / TX-ERR; đếm pass/fail, khung lạ, độ trễ; trạng thái bus + TEC/REC. | | Đã làm |
+| CAN-05 | Báo người vận hành khi PASS ↔ FAIL và khi bus đổi trạng thái. | tối đa 1 thông báo PASS/FAIL / 5 s | Đã làm |
+| CAN-06 | Bật/tắt kiểm tra. | `can.enable` = 1; CLI `can on/off` | Đã làm |
+
 ## 6. Giao diện với phần mềm giao diện (MAVLink)
 
 | Mã | Yêu cầu | Mặc định hiện tại | Trạng thái |
 |---|---|---|---|
 | MAV-01 | MAVLink **v1** (STX 0xFE, msgid 8 bit). | sysid 1, compid 1, heartbeat 1 Hz | Đã làm |
-| MAV-02 | Dialect riêng cho phép GUI sinh mã bằng mavgen; firmware dùng chính mã mavgen sinh từ cùng XML. | `tools/mavlink/bringup.xml` (wire protocol 1.0), ID 180–185; mã C ở `communication/mavlink/dialects/bringup/generated` | Đã làm |
+| MAV-02 | Dialect riêng cho phép GUI sinh mã bằng mavgen; firmware dùng chính mã mavgen sinh từ cùng XML. | `tools/mavlink/bringup.xml` (wire protocol 1.0), ID 180–186; mã C ở `communication/mavlink/dialects/bringup/generated` | Đã làm |
 | MAV-03 | Gửi lên: trạng thái loopback. | `SERIAL_LOOPBACK_STATUS` mỗi `ser.report_ms` = 500 ms | Đã làm |
 | MAV-04 | Gửi lên: trạng thái input (và output). | `IO_STATUS` | Đã làm |
 | MAV-05 | Gửi lên: dữ liệu IMU. | `IMU_DATA` | Đã làm |
@@ -115,8 +126,9 @@
 | MAV-07 | Nhận xuống: thiết lập output. | `OUTPUT_SET`, `MAV_CMD_DO_SET_RELAY` | Đã làm |
 | MAV-08 | Nhận xuống: lệnh cấu hình máy thu GNSS. | `SERIAL_CONTROL` (GPS1) | Đã làm |
 | MAV-09 | Đọc/ghi/lưu tham số từ GUI. | `PARAM_*`, `MAV_CMD_PREFLIGHT_STORAGE` | Đã làm |
-| MAV-10 | Nhận xuống: arm/disarm output. | `COMMAND_LONG` `MAV_CMD_COMPONENT_ARM_DISARM` (param1 = 1/0) | Đã làm |
+| MAV-11 | Nhận xuống: arm/disarm output. | `COMMAND_LONG` `MAV_CMD_COMPONENT_ARM_DISARM` (param1 = 1/0) | Đã làm |
 | MAV-10 | Phát hiện mất kết nối GUI. | không thấy heartbeat GUI 3 s | Đã làm |
+| MAV-12 | Gửi lên: kết quả kiểm tra CAN. | `CAN_LOOPBACK_STATUS` (186) mỗi `can.report_ms` = 500 ms | Đã làm |
 | MAV-12 | GUI kết nối được qua mạng (UDP) ngoài cổng serial, khi CPU có Ethernet. | UDP 14560, trả lời địa chỉ gửi gần nhất | Đã làm |
 | MAV-11 | _(vd. GUI cần lệnh bắt đầu/dừng kiểm tra, reset bộ đếm, xuất báo cáo PASS/FAIL tổng?)_ | | Chờ |
 
@@ -180,6 +192,7 @@
 | 2026-12-01 | | Cổng GUI mặc định tự chọn theo board (`EP_BRINGUP_GCS_PORT=auto`: cổng đầu tiên có UART riêng) – trên Zynq R5 là AXI UART Lite (cổng 4) thay vì cổng 0 sau mux UART0. |
 | 2026-12-01 | | SER-10: trên Zynq R5, máy thu GNSS có UART riêng (AXI UART Lite #2, cổng 1) – không qua mux, nhận liên tục song song với loopback; chỉ các cổng loopback chung PS UART0 + mux. |
 | 2026-12-01 | | SER-10: core mux là ma trận hai chiều (16 core UART ↔ 20 cổng; thanh ghi A_RX[core], B_TX[cổng]); firmware nối GNSS ↔ UART Lite #2, GUI ↔ UART Lite #1 lúc khởi động và UART0 ↔ cổng loopback khi thử. Macro `EP_ZYNQMP_R5_UART_MUX_ADDR` đổi thành `EP_ZYNQMP_R5_UART_XBAR_BASE`. |
+| 2026-12-02 | | CAN-01…06, MAV-12: kiểm tra PS CAN0 qua thiết bị CAN loopback ngoài (78 850 bit/s), bản tin `CAN_LOOPBACK_STATUS` (186); Zynq R5 (`XCanPs`), Linux (SocketCAN), mô phỏng. Sửa mã trùng: arm/disarm output là MAV-11 (trước đây ghi nhầm MAV-10). |
 | | | |
 
 ---

@@ -82,6 +82,10 @@ public:
             const std::string s = o.get("hdlc", i, cfg::kHdlc[i]);
             if (present(s)) hdlc_[i].reset(new linux_cpu::LinuxHdlc(s));
         }
+        for (int i = 0; i < cfg::kCanCount; ++i) {
+            const std::string s = o.get("can", i, cfg::kCan[i]);
+            if (present(s)) can_[i].reset(new linux_cpu::LinuxCan(s));
+        }
         nvram_path_ = o.get("nvram", -1, cfg::kNvram);
         storage_.reset(new host::FileStorage(nvram_path_.c_str(), 4096));
     }
@@ -111,6 +115,8 @@ public:
     IGpio* digital_output(std::size_t i) override { return i < cfg::kDigitalOutputCount ? do_[i].get() : nullptr; }
     std::size_t hdlc_count() const override { return cfg::kHdlcCount; }
     IHdlcPort* hdlc(std::size_t i) override { return i < cfg::kHdlcCount ? hdlc_[i].get() : nullptr; }
+    std::size_t can_count() const override { return cfg::kCanCount; }
+    ICan* can(std::size_t i) override { return i < cfg::kCanCount ? can_[i].get() : nullptr; }
 
     [[noreturn]] void reset() override {
         std::fputs("[HAL] reset requested -> exit(0) (service manager restarts the process)\n", stdout);
@@ -124,6 +130,7 @@ private:
     std::unique_ptr<linux_cpu::LinuxGpio> di_[cfg::kDigitalInputCount];
     std::unique_ptr<linux_cpu::LinuxGpio> do_[cfg::kDigitalOutputCount];
     std::unique_ptr<linux_cpu::LinuxHdlc> hdlc_[cfg::kHdlcCount];
+    std::unique_ptr<linux_cpu::LinuxCan> can_[cfg::kCanCount];
     std::string nvram_path_;   // FileStorage giữ con trỏ -> chuỗi phải sống cùng board
     std::unique_ptr<host::FileStorage> storage_;
 };

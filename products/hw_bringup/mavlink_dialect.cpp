@@ -6,10 +6,21 @@
 #include "bringup/mavlink.h"   // mã mavgen sinh (MAVLink v1): mavlink_<msg>_t, decode, MAVLINK_MSG_ID_*, enum
 #include "bringup_events.hpp"
 #include "mavlink/mavgen.hpp"
+#include "services/can_loopback.hpp"
 
 namespace product {
 
 namespace bu = app::bringup;
+
+// Enum trong XML (BRINGUP_CAN_*) phải khớp enum của framework mà dialect gửi thẳng giá trị
+static_assert(BRINGUP_CAN_RESULT_TX_ERROR == static_cast<int>(svc::CanResult::TxError) &&
+                  BRINGUP_CAN_RESULT_BUS_OFF == static_cast<int>(svc::CanResult::BusOff) &&
+                  BRINGUP_CAN_RESULT_PASS == static_cast<int>(svc::CanResult::Pass),
+              "BRINGUP_CAN_RESULT (bringup.xml) lệch svc::CanResult");
+static_assert(BRINGUP_CAN_BUS_STATE_STOPPED == static_cast<int>(hal::CanBusState::Stopped) &&
+                  BRINGUP_CAN_BUS_STATE_BUS_OFF == static_cast<int>(hal::CanBusState::BusOff) &&
+                  BRINGUP_CAN_BUS_STATE_ERROR_PASSIVE == static_cast<int>(hal::CanBusState::Passive),
+              "BRINGUP_CAN_BUS_STATE (bringup.xml) lệch hal::CanBusState");
 
 namespace {
 // GGA quality -> GPS_FIX_TYPE của MAVLink
@@ -145,6 +156,29 @@ void BringupDialect::on_event(const msg::Event& e, mavlink::Sender& tx) {
             g.satellites_visible = f.satellites;
             g.fix_type           = gps_fix_type(f);
             EP_MAVGEN_SEND(tx, GPS_RAW_INT, g);
+            return;
+        }
+        case bu::kCanStatus: {
+            bu::CanStatus s{};
+            if (!bu::get_record(e, s)) return;
+            mavlink_can_loopback_status_t m{};
+            m.time_boot_ms   = s.time_ms;
+            m.pass_count     = s.pass;
+            m.fail_count     = s.fail;
+            m.tx_frames      = s.tx_frames;
+            m.rx_frames      = s.rx_frames;
+            m.foreign_frames = s.foreign;
+            m.bitrate        = s.bitrate;
+            m.tx_id          = s.tx_id;
+            m.last_rx_id     = s.last_rx_id;
+            m.latency_ms     = s.latency_ms;
+            m.result         = s.result;
+            m.bus_state      = s.bus_state;
+            m.tx_error_count = s.tx_errors;
+            m.rx_error_count = s.rx_errors;
+            m.flags          = static_cast<std::uint8_t>((s.enabled ? BRINGUP_CAN_FLAGS_ENABLED : 0) |
+                                                         (s.present ? BRINGUP_CAN_FLAGS_PRESENT : 0));
+            EP_MAVGEN_SEND(tx, CAN_LOOPBACK_STATUS, m);
             return;
         }
         default: return;   // STATUSTEXT: bảng status_texts của Map (giao thức gửi)

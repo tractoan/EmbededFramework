@@ -27,3 +27,5 @@ hdlc0=synclink:/dev/ttySLG0
 hdlc1=packet:hdlc0
 
 nvram=/var/lib/ep_bringup/nvram.bin
+# CAN (SocketCAN): tên giao diện; tốc độ đặt bằng ip link (deploy/ep-bringup.service)
+can0=can0

@@ -66,4 +66,26 @@ private:
     std::atomic<int> fd_{-1};
 };
 
+// CAN qua SocketCAN. Spec: tên giao diện mạng, vd. "can0". Tốc độ bus do hệ thống cấu hình trước khi chạy
+// (cần CAP_NET_ADMIN, nên không làm trong firmware):  ip link set can0 type can bitrate 78850 restart-ms 100 && ip link set can0 up
+// Khung lỗi (CAN_ERR_*) được đọc để cập nhật trạng thái bus / bộ đếm lỗi, không trả cho lớp trên.
+class LinuxCan final : public ICan {
+public:
+    explicit LinuxCan(std::string spec) : ifname_(std::move(spec)) {}
+    ~LinuxCan() override { close(); }
+    core::Status open(const CanConfig& cfg) override;
+    void close() override;
+    core::Status write(const CanFrame& frame, std::uint32_t timeout_ms) override;
+    core::Status read(CanFrame& frame, std::uint32_t timeout_ms) override;
+    CanStatus status() const override;
+
+private:
+    void on_error_frame(const std::uint8_t* data, std::uint32_t id);
+    std::string ifname_;
+    std::atomic<int> fd_{-1};
+    std::atomic<std::uint8_t> state_{static_cast<std::uint8_t>(CanBusState::Stopped)};
+    std::atomic<std::uint8_t> tec_{0}, rec_{0};
+    int last_err_ = 0;   // chỉ in cảnh báo khi lỗi mở đổi (lớp trên thử lại mỗi giây)
+};
+
 }  // namespace hal::linux_cpu

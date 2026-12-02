@@ -20,7 +20,7 @@ Firmware chạy trên **CPU nhúng (Linux)** để kiểm tra bo mạch, báo k�
                        (chỉ CHÍNH SÁCH, nói chuyện qua Event/Param + interface service)
  communication/mavlink MavlinkV1Protocol: khung v1, heartbeat, PARAM_* <-> ParamStore, COMMAND_LONG/ACK, STATUSTEXT,
                        dialect của sản phẩm (MessageSet + IDialect), adapter kiểu mavgen (mavlink/mavgen.hpp)
-   dialects/bringup    mã C do mavgen sinh từ bringup.xml (bản tin 180..185 + chuẩn dùng tới) – không phụ thuộc nghiệp vụ
+   dialects/bringup    mã C do mavgen sinh từ bringup.xml (bản tin 180..186 + chuẩn dùng tới) – không phụ thuộc nghiệp vụ
  communication/net     UdpStream: kênh MAVLink thứ hai qua mạng (khi target có TCP/IP)
  services              SerialPortBank (thread/cổng: Loopback|Stream|External) · SerialStreamPort (IUart trên cổng Stream)
                        · SensorScheduler của framework: mỗi IMU một nhóm Blocking (thread imu0/imu1), GNSS một nhóm
@@ -50,7 +50,7 @@ Luồng: thread cổng/IMU → service (atomic, ring buffer) → module (thread 
   (`EP_POSIX_REALTIME`; cần root hoặc `setcap cap_sys_nice+ep firmware`, không có quyền thì chạy SCHED_OTHER).
 
 > Dùng chung giao thức `communication/mavlink/` (MAVLink v1) với thermo_pro; bản tin riêng của sản phẩm qua dialect
-> (`Map::messages` + `Map::dialect`). v1 có msgid 8 bit nên bản tin riêng dùng ID 180–185 (không trùng bản tin chuẩn
+> (`Map::messages` + `Map::dialect`). v1 có msgid 8 bit nên bản tin riêng dùng ID 180–186 (không trùng bản tin chuẩn
 > firmware dùng) và không có trường mở rộng.
 
 ## Giao diện MAVLink
@@ -86,6 +86,7 @@ test `bringup_mavlink_v1_*` giải khung firmware bằng chính thư viện C c�
 | ↑ | `SERIAL_LOOPBACK_STATUS` (181) `ser.report_ms` | `ok_mask`, `tested_mask`, vai trò + kết quả + số lần pass/fail từng cổng |
 | ↑ | `IO_STATUS` (182) | `input_mask`, `output_mask`, `output_state` (0 active, 1 chưa arm, 2 đã arm chờ lệnh, 3 deadman…) – khi input đổi, sau mỗi lệnh output / arm, định kỳ |
 | ↑ | `IMU_DATA` (184) `imu.rate_hz` | gyro rad/s, accel m/s², tần số, số khung/lỗi, cờ, 48 byte khung thô |
+| ↑ | `CAN_LOOPBACK_STATUS` (186) `can.report_ms` | kết quả kiểm tra CAN0 (PASS/TIMEOUT/MISMATCH/OPEN-ERR/BUS-OFF/TX-ERR), pass/fail, khung gửi/nhận/lạ, độ trễ, tốc độ thực, ID, trạng thái bus + TEC/REC, cờ bật/có CAN |
 | ↑ | `GNSS_FIX` (185), mỗi chu kỳ đo | firmware giải mã NMEA: giờ UTC trong ngày + ngày (+ thời gian UNIX), lat/lon (degE7), độ cao, HDOP, tốc độ, hướng, chất lượng fix, số vệ tinh, cờ hợp lệ |
 | ↑ | `GPS_RAW_INT` (24, chuẩn), cùng lúc | cùng dữ liệu theo bản tin chuẩn (QGroundControl/công cụ MAVLink hiển thị được ngay) |
 | ↑ | `SERIAL_CONTROL` (device=GPS1, flags=REPLY) | dữ liệu thô từ máy thu GNSS (tắt bằng `gnss.forward=0`) |
@@ -113,6 +114,9 @@ nghiệp vụ); hàng đợi đầy -> bỏ và báo. Xem `gnss` (`tx_dropped`, 
 | `io.report_ms` | 200 | chu kỳ `IO_STATUS` khi không đổi |
 | `io.do_arm` | 1 | tự arm DO khi khởi động (0: giao diện phải gửi `MAV_CMD_COMPONENT_ARM_DISARM` trước khi đặt output) |
 | `imu.rate_hz` / `imu.timeout_ms` | 10 / 500 | tần số gửi `IMU_DATA` / ngưỡng báo mất dữ liệu |
+| `can.enable` / `can.bitrate` | 1 / 78850 | bật kiểm tra CAN0 / tốc độ bus (bit/s) |
+| `can.period_ms` / `can.timeout_ms` / `can.report_ms` | 200 / 50 / 500 | chu kỳ thử / thời gian chờ khung trả về / chu kỳ `CAN_LOOPBACK_STATUS` |
+| `can.tx_id` / `can.rx_id` | 0x123 / −1 | ID khung thử (> 0x7FF: 29 bit) / ID mong đợi của khung trả về (−1: mọi ID) |
 | `comm.console`, `comm.gcs`, `comm.gcs_udp` | cli, mavlink, mavlink | giao thức trên từng kênh (`link set gcs cli` để dùng terminal trên cổng giao diện) |
 
 ## Loopback serial
@@ -177,6 +181,22 @@ Hai định dạng tham khảo trong `platform/device/src/imu_format.cpp`:
 > Khung thô luôn có trong `IMU_DATA.raw` và lệnh CLI `imu` để đối chiếu. Đổi định dạng: sửa/ thêm `ImuFormat` và chọn trong `bringup_config.hpp`.
 > FCS-16 của HDLC mặc định do phần cứng kiểm; nếu bộ điều khiển trả cả FCS, đặt `kImuSoftwareFcs = true`.
 
+## CAN0: kiểm tra qua thiết bị loopback
+
+CAN0 nối với một **thiết bị CAN loopback** (gửi trả mọi khung nhận được). Dịch vụ `svc::CanLoopback` (thread `can`, prio 6)
+mỗi `can.period_ms` gửi một khung thử 8 byte (`0xCA`, số thứ tự, mẫu LFSR, CRC16) với ID `can.tx_id`, rồi chờ khung trả về
+có **đúng dữ liệu** (và ID = `can.rx_id` nếu đặt) trong `can.timeout_ms` + thời gian truyền. Khung cũ/lạ trên bus bị bỏ
+trước mỗi lần thử (đếm `foreign`). `app::CanBringup` áp tham số, gửi `CAN_LOOPBACK_STATUS`, báo `STATUSTEXT` khi PASS ↔ FAIL
+và khi bus đổi trạng thái (warning / error-passive / bus-off).
+
+| Nền tảng | Bộ điều khiển | Tốc độ |
+|---|---|---|
+| Zynq R5 | PS CAN0, `XCanPs` (thăm dò FIFO). `EP_ZYNQMP_R5_CAN0` (mặc định instance 0), `EP_ZYNQMP_R5_CAN_CLK_HZ` (mặc định `XPAR_XCANPS_0_CAN_CLK_FREQ_HZ`) | bit timing tự tính (`hal::can_bit_timing`): 78 850 → 78 802 bit/s ở clock 100 MHz; tốc độ không đạt sai số ≤ 0,5 % → OPEN-ERR |
+| `linux_cpu` | SocketCAN, giao diện `can0` (`can0=` trong `EP_BOARD_CONF`, hoặc `EP_CAN0`) | do hệ thống đặt trước khi chạy: `ip link set can0 type can bitrate 78850 restart-ms 100 && ip link set can0 up` (xem `deploy/ep-bringup.service`) |
+| `linux_sim` | CAN giả lập + thiết bị echo: `EP_SIM_CAN0` = `echo` / `silent` / `corrupt` / `busoff` / `none` | như Zynq (clock 100 MHz) |
+
+Lệnh CLI: `can` (trạng thái), `can reset`, `can on` / `can off`.
+
 ## Build & chạy
 
 Mô phỏng trên PC (cổng serial 0 = UDP `127.0.0.1:14555`):
@@ -231,6 +251,7 @@ Công cụ `tools/mavlink/bringup_gcs.py` (chỉ cần Python 3; `pyserial` khi 
 
 ```
 serial [reset]               bảng vai trò / kết quả loopback / byte từng cổng
+can [reset | on | off]       kiểm tra CAN0 qua thiết bị loopback
 gnss [send <text> | baud <bps>]  trạng thái máy thu, gửi lệnh (tự thêm CR LF)
 io [set <ch> <0|1> | out <hex> | all <0|1> | arm | disarm]   DI/DO (+ trạng thái arm)
 sys outputs                  output của framework (LED, do): loại, arm, lý do an toàn, đếm lệnh/từ chối

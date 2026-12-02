@@ -25,7 +25,8 @@ LIMESDR_REV=a2676e2427c09247dcb106fc12a80a600d255f0b
 sparse() {
     local url=$1 rev=$2 dir=$3
     shift 3
-    if [ -f "$dir/.ep_rev" ] && [ "$(cat "$dir/.ep_rev")" = "$rev" ]; then return 0; fi
+    local stamp="$rev $*"   # commit + danh sách thư mục: đổi một trong hai -> tải lại
+    if [ -f "$dir/.ep_rev" ] && [ "$(cat "$dir/.ep_rev")" = "$stamp" ]; then return 0; fi
     rm -rf "$dir"
     git init -q "$dir"
     git -C "$dir" remote add origin "$url"
@@ -36,7 +37,7 @@ sparse() {
         sleep $((2 ** i))
     done
     git -C "$dir" checkout -q FETCH_HEAD
-    echo "$rev" > "$dir/.ep_rev"
+    echo "$stamp" > "$dir/.ep_rev"
 }
 
 fetch_r5() {
@@ -44,13 +45,13 @@ fetch_r5() {
     sparse https://github.com/Xilinx/embeddedsw $EMBEDDEDSW_REV "$E" \
         XilinxProcessorIPLib/drivers/gpiops/src XilinxProcessorIPLib/drivers/uartps/src \
         XilinxProcessorIPLib/drivers/iicps/src XilinxProcessorIPLib/drivers/scugic/src \
-        XilinxProcessorIPLib/drivers/uartlite/src \
+        XilinxProcessorIPLib/drivers/uartlite/src XilinxProcessorIPLib/drivers/canps/src \
         XilinxProcessorIPLib/drivers/ttcps/src lib/bsp/standalone/src ThirdParty/bsp/freertos10_xilinx
     rm -rf "$B" && mkdir -p "$B/include" "$B/lib"
     local SA=$E/lib/bsp/standalone/src RT=$E/ThirdParty/bsp/freertos10_xilinx/src/Source
     cp "$SA"/common/*.h "$SA"/arm/cortexr5/*.h "$SA"/arm/common/*.h "$B/include/" 2>/dev/null || true
     cp "$SA"/arm/common/gcc/*.h "$SA"/arm/cortexr5/gcc/*.h "$B/include/" 2>/dev/null || true
-    for d in gpiops uartps iicps scugic ttcps uartlite; do cp "$E/XilinxProcessorIPLib/drivers/$d/src/"*.h "$B/include/"; done
+    for d in gpiops uartps iicps scugic ttcps uartlite canps; do cp "$E/XilinxProcessorIPLib/drivers/$d/src/"*.h "$B/include/"; done
     cp "$RT"/include/*.h "$RT"/portable/GCC/ARM_CR5/*.h "$B/include/"
     cp "$ROOT"/tools/sim/r5/*.h "$B/include/"   # stub cấu hình (thay cho file Vitis sinh ra)
     if ! command -v arm-none-eabi-gcc >/dev/null; then
@@ -59,7 +60,7 @@ fetch_r5() {
     fi
     local O=$DEPS/obj/r5 F="-DARMR5 -mcpu=cortex-r5 -mfloat-abi=hard -mfpu=vfpv3-d16 -O2 -ffunction-sections -fdata-sections -I$B/include"
     rm -rf "$O" && mkdir -p "$O/xil" "$O/rtos"
-    for c in "$E"/XilinxProcessorIPLib/drivers/{gpiops,uartps,iicps,scugic,ttcps,uartlite}/src/*.c \
+    for c in "$E"/XilinxProcessorIPLib/drivers/{gpiops,uartps,iicps,scugic,ttcps,uartlite,canps}/src/*.c \
              "$SA"/common/{xil_assert,xil_printf,print,outbyte,inbyte,xil_sleepcommon,xil_mem,xil_util,xil_sutil,xplatform_info}.c \
              "$SA"/arm/common/{xpm_counter,xil_exception,xil_spinlock}.c "$SA"/arm/cortexr5/{sleep,usleep,xtime_l,xil_cache}.c; do
         arm-none-eabi-gcc $F -c "$c" -o "$O/xil/$(basename "$c" .c).o"

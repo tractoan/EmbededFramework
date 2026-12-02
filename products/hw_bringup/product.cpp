@@ -10,6 +10,7 @@
 #include "app/product.hpp"
 #include "bringup_config.hpp"
 #include "comm/cli_protocol.hpp"
+#include "can_bringup/can_bringup.hpp"
 #include "imu_bringup/imu_bringup.hpp"
 #include "io_bringup/io_bringup.hpp"
 #include "mavlink/mavlink_protocol.hpp"
@@ -19,6 +20,7 @@
 #include "device/digital_io.hpp"
 #include "device/hdlc_imu.hpp"
 #include "messaging/topic.hpp"
+#include "services/can_loopback.hpp"
 #include "services/digital_outputs.hpp"
 #include "services/sensor_scheduler.hpp"
 #include "messaging/buffer_allocators.hpp"
@@ -42,6 +44,7 @@ constexpr osal::Priority kGnssPortPriority = osal::Priority{10};
 constexpr osal::Priority kGcsLinkPriority  = osal::Priority{9};
 constexpr osal::Priority kAppPriority      = osal::Priority::Normal;    // 8
 constexpr osal::Priority kLoopPriority     = osal::Priority{5};
+constexpr osal::Priority kCanPriority      = osal::Priority{6};   // thử CAN0 qua thiết bị loopback
 constexpr osal::Priority kConsolePriority  = osal::Priority::Low;       // 4
 
 // Thiết bị/dịch vụ của sản phẩm – cấp phát tĩnh.
@@ -55,6 +58,7 @@ msg::Topic<device::ImuSample> g_imu_topic[hw::kImuCount];   // mẫu mới nhấ
 // -> StreamSensorTask<NmeaFixParser> (nhóm SensorScheduler riêng, thread "gnss") -> Topic<GnssFix>.
 svc::SerialStreamPort g_gnss_port{g_ports, static_cast<std::size_t>(hw::kGnssPort < 0 ? 0 : hw::kGnssPort)};
 device::NmeaFixParser g_nmea;
+svc::CanLoopback g_can;   // CAN0 + thiết bị loopback ngoài (thread "can")
 msg::Topic<device::GnssFix> g_gnss_topic;
 
 // Cổng phần mềm giao diện thực dùng (hw::kGcsPort, hoặc tự chọn theo board).
@@ -178,18 +182,29 @@ core::Status setup_gnss(app::ProductSetup& s) {
     return st;
 }
 
-core::Status setup_modules(app::ModuleManager& modules) {
+hal::ICan* setup_can(hal::IBoard& board) {
+    hal::ICan* can = board.can_count() > 0 ? board.can(0) : nullptr;
+    svc::CanLoopback::Config c;
+    c.can  = can;
+    c.task = osal::ThreadConfig{"can", kCanPriority, 2048, nullptr};
+    g_can.init(c);
+    return can;
+}
+
+core::Status setup_modules(app::ModuleManager& modules, hal::ICan* can0) {
     static app::SerialBringup serial(app::SerialBringup::Config{&g_ports});
     static app::GnssBringup gnss(
         app::GnssBringup::Config{&g_ports, hw::kGnssPort, g_gcs_port, &g_gnss_port, &g_gnss_topic, &g_nmea});
     static app::IoBringup io(&g_inputs, &g_do);
     static const app::ImuBringup::Channel imus[hw::kImuCount] = {{&g_imu[0], &g_imu_topic[0]}, {&g_imu[1], &g_imu_topic[1]}};
     static app::ImuBringup imu(imus, hw::kImuCount);
+    static app::CanBringup can(&g_can, can0 != nullptr);
 
     core::Status st = modules.add(&serial);
     if (core::is_ok(st)) st = modules.add(&gnss);
     if (core::is_ok(st)) st = modules.add(&io);
     if (core::is_ok(st)) st = modules.add(&imu);
+    if (core::is_ok(st)) st = modules.add(&can);
     return st;
 }
 
@@ -257,7 +272,7 @@ core::Status setup(app::ProductSetup& s) {
     if (!core::is_ok(st)) return st;
     st = setup_imu(s);
     if (!core::is_ok(st)) return st;
-    st = setup_modules(s.modules);
+    st = setup_modules(s.modules, setup_can(s.board));
     return core::is_ok(st) ? setup_links(s) : st;
 }
 

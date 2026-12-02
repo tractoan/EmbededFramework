@@ -135,6 +135,21 @@ TEST(bringup_mavlink_v1_telemetry_decodes_with_mavgen_library) {
         CHECK(d.input_mask == 0x80001 && d.output_mask == 0x400 && d.output_count == 20 && d.output_state == 1);
     }
 
+    bu::CanStatus cs{};
+    cs.pass = 5; cs.fail = 2; cs.bitrate = 78802; cs.tx_id = 0x123; cs.last_rx_id = 0x124; cs.latency_ms = 3;
+    cs.result = 1; cs.bus_state = 2; cs.tx_errors = 130; cs.rx_errors = 7; cs.enabled = 1; cs.present = 1;
+    r.bus.publish(bu::make_record(bu::kCanStatus, cs));
+    auto cans = r.sent(MAVLINK_MSG_ID_CAN_LOOPBACK_STATUS);
+    CHECK_EQ(cans.size(), 1u);
+    if (!cans.empty()) {
+        mavlink_can_loopback_status_t d;
+        mavlink_msg_can_loopback_status_decode(&cans[0], &d);
+        CHECK(d.pass_count == 5 && d.fail_count == 2 && d.bitrate == 78802 && d.tx_id == 0x123 && d.last_rx_id == 0x124);
+        CHECK(d.result == BRINGUP_CAN_RESULT_PASS && d.bus_state == BRINGUP_CAN_BUS_STATE_ERROR_PASSIVE &&
+              d.tx_error_count == 130 && d.rx_error_count == 7 && d.latency_ms == 3 &&
+              d.flags == (BRINGUP_CAN_FLAGS_ENABLED | BRINGUP_CAN_FLAGS_PRESENT));
+    }
+
     device::GnssFix gf{};
     gf.time_ms = 45319000; gf.year = 1994; gf.month = 3; gf.day = 23; gf.lat_e7 = 481173000; gf.lon_e7 = -115166667;
     gf.alt_mm = 545400; gf.quality = 1; gf.satellites = 8; gf.hdop_x100 = 90;

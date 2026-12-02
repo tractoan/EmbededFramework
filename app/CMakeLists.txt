@@ -20,5 +20,6 @@ add_library(ep_business_bringup STATIC
   business/serial_bringup/serial_bringup.cpp
   business/gnss_bringup/gnss_bringup.cpp
   business/io_bringup/io_bringup.cpp
-  business/imu_bringup/imu_bringup.cpp)
+  business/imu_bringup/imu_bringup.cpp
+  business/can_bringup/can_bringup.cpp)
 target_link_libraries(ep_business_bringup PUBLIC ep_business)

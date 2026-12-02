@@ -34,6 +34,8 @@ from mavlink_dialect import Codec, bringup_defs  # noqa: E402
 ROLE = {0: 'loop', 1: 'GCS', 2: 'GNSS', 3: 'off'}
 RESULT = {0: '-', 1: 'PASS', 2: 'TIMEOUT', 3: 'MISMATCH', 4: 'OPEN-ERR'}
 GNSS = {0: 'DETECTING', 1: 'CONNECTED', 2: 'ABSENT -> loopback'}
+CAN_RESULT = {0: '-', 1: 'PASS', 2: 'TIMEOUT', 3: 'MISMATCH', 4: 'OPEN-ERR', 5: 'BUS-OFF', 6: 'TX-ERR'}
+CAN_BUS = {0: 'error-active', 1: 'warning', 2: 'error-passive', 3: 'BUS-OFF', 4: 'stopped'}
 DO_STATE = {0: 'active', 1: 'DISARMED', 2: 'armed (no command)', 3: 'DEADMAN', 4: 'STALLED', 5: 'shutdown'}
 SEV = ['EMERG', 'ALERT', 'CRIT', 'ERROR', 'WARN', 'NOTICE', 'INFO', 'DEBUG']
 
@@ -150,6 +152,15 @@ def monitor(gcs, seconds):
             io = state['IO_STATUS']
             print('  DI %s   DO %s  [%s]' % (bits(io['input_mask'], io['input_count']), bits(io['output_mask'], io['output_count']),
                                          DO_STATE.get(io.get('output_state', 0), '?')))
+        if 'CAN_LOOPBACK_STATUS' in state:
+            c = state['CAN_LOOPBACK_STATUS']
+            if not c['flags'] & 2:
+                print('  CAN0  not available')
+            else:
+                print('  CAN0  %-8s pass=%-7d fail=%-5d %d bit/s id=0x%X latency=%d ms bus=%s TEC=%d REC=%d%s' % (
+                    CAN_RESULT.get(c['result'], '?'), c['pass_count'], c['fail_count'], c['bitrate'], c['tx_id'],
+                    c['latency_ms'], CAN_BUS.get(c['bus_state'], '?'), c['tx_error_count'], c['rx_error_count'],
+                    '' if c['flags'] & 1 else ' (off)'))
         for k in ('IMU0', 'IMU1', 'IMU2', 'IMU3'):
             if k in state:
                 d = state[k]

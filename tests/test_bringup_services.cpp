@@ -1,6 +1,7 @@
 // Dịch vụ bring-up: dãy cổng serial (loopback/stream/nối chéo), giải mã IMU theo bảng định dạng, DI/DO.
 #include <cmath>
 #include <deque>
+#include <vector>
 #include <mutex>
 #include <thread>
 
@@ -418,4 +419,141 @@ TEST(serial_bank_muxed_ports_take_turns_and_stream_pins_channel) {
     CHECK(s0.fail == 0 && s3.fail == 0);   // giao dịch không bao giờ bị đổi kênh giữa chừng
     CHECK(s2.last == svc::LoopResult::Timeout && s2.pass == 0);
     CHECK(u.wrong_channel.load() == 0 && u.selects.load() > 6);
+}
+
+// ---- CAN: bit timing + kiểm tra qua thiết bị loopback
+#include "services/can_loopback.hpp"
+
+TEST(can_bit_timing_standard_and_odd_rates) {
+    hal::CanTiming t;
+    CHECK(hal::can_bit_timing(100000000u, 500000u, t) && t.actual == 500000u && t.error_ppm == 0);
+    CHECK_EQ(100000000u / (t.prescaler * (1u + t.tseg1 + t.tseg2)), 500000u);
+    const unsigned sp = (1u + t.tseg1) * 1000u / (1u + t.tseg1 + t.tseg2);
+    CHECK(sp >= 750 && sp <= 875 && t.sjw >= 1 && t.sjw <= 4 && t.tseg1 <= 16 && t.tseg2 <= 8);
+    CHECK(hal::can_bit_timing(100000000u, 1000000u, t) && t.actual == 1000000u);
+    // 78 850 bit/s (không chuẩn): sai số < 0,1 %
+    CHECK(hal::can_bit_timing(100000000u, 78850u, t));
+    CHECK(t.error_ppm > -1000 && t.error_ppm < 1000 && t.prescaler >= 1 && t.prescaler <= 256);
+    CHECK_EQ(t.actual, 100000000u / (t.prescaler * (1u + t.tseg1 + t.tseg2)));
+    CHECK(!hal::can_bit_timing(100000000u, 100u, t));    // prescaler vượt 256
+    CHECK(!hal::can_bit_timing(100000000u, 0u, t));
+}
+
+namespace {
+// Bộ điều khiển CAN giả + thiết bị echo trên bus (không thread).
+struct FakeCan final : hal::ICan {
+    enum class Dev { Echo, Silent, Corrupt, WrongId, BusOff } dev = Dev::Echo;
+    bool open_ok = true, is_open = false;
+    std::uint32_t opened_bitrate = 0;
+    int opens = 0;
+    std::deque<hal::CanFrame> rx;
+    std::vector<hal::CanFrame> sent;
+    core::Status open(const hal::CanConfig& c) override {
+        ++opens;
+        opened_bitrate = c.bitrate;
+        is_open        = open_ok;
+        return open_ok ? core::Status::Ok : core::Status::NotFound;
+    }
+    void close() override { is_open = false; }
+    core::Status write(const hal::CanFrame& f, std::uint32_t) override {
+        if (dev == Dev::BusOff) return core::Status::Error;
+        sent.push_back(f);
+        hal::CanFrame e = f;
+        if (dev == Dev::Silent) return core::Status::Ok;
+        if (dev == Dev::Corrupt) e.data[5] ^= 0x40;
+        if (dev == Dev::WrongId) e.id += 1;
+        rx.push_back(e);
+        return core::Status::Ok;
+    }
+    core::Status read(hal::CanFrame& f, std::uint32_t) override {
+        if (rx.empty()) return core::Status::Timeout;
+        f = rx.front();
+        rx.pop_front();
+        return core::Status::Ok;
+    }
+    hal::CanStatus status() const override {
+        hal::CanStatus s;
+        s.state   = !is_open ? hal::CanBusState::Stopped : dev == Dev::BusOff ? hal::CanBusState::BusOff : hal::CanBusState::Active;
+        s.bitrate = is_open ? opened_bitrate : 0;
+        return s;
+    }
+};
+}  // namespace
+
+TEST(can_loopback_results_and_frame_checks) {
+    FakeCan can;
+    svc::CanLoopback t;
+    svc::CanLoopback::Config cfg;
+    cfg.can = &can;
+    CHECK(core::is_ok(t.init(cfg)));
+    t.set_bitrate(78850);
+    t.set_timing(10, 0);
+    t.process_once();                       // chưa bật: không mở, không gửi
+    CHECK(can.opens == 0 && can.sent.empty());
+
+    t.set_enabled(true);
+    t.process_once();
+    svc::CanLoopbackStats s = t.stats();
+    CHECK(s.last == svc::CanResult::Pass && s.pass == 1 && can.opened_bitrate == 78850 && s.bitrate == 78850);
+    CHECK(can.sent.size() == 1 && can.sent[0].id == 0x123 && !can.sent[0].extended && can.sent[0].len == 8);
+    std::uint8_t ref[8];
+    svc::CanLoopback::make_test_frame(0, ref);
+    CHECK(std::memcmp(can.sent[0].data, ref, 8) == 0 && ref[0] == 0xCA && ref[1] == 0);
+    t.process_once();                       // seq tăng: dữ liệu khác lần trước
+    CHECK(can.sent.size() == 2 && can.sent[1].data[1] == 1 && std::memcmp(can.sent[0].data, can.sent[1].data, 8) != 0);
+
+    can.dev = FakeCan::Dev::Silent;         // không có thiết bị
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::Timeout);
+    can.dev = FakeCan::Dev::Corrupt;        // thiết bị trả sai dữ liệu
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::Mismatch);
+    can.dev = FakeCan::Dev::WrongId;        // trả đúng dữ liệu, ID khác: chấp nhận khi rx_id = mọi ID
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::Pass && t.stats().last_rx_id == 0x124);
+    t.set_ids(0x18FF0010, 0x18FF0011);      // ID mở rộng 29 bit, mong đợi ID cụ thể
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::Pass && can.sent.back().extended && can.sent.back().id == 0x18FF0010);
+    t.set_ids(0x123, 0x200);                // ID trả về không đúng mong đợi
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::Mismatch);
+
+    can.dev = FakeCan::Dev::Echo;
+    t.set_ids(0x123, svc::CanLoopback::kAnyId);
+    hal::CanFrame junk;                     // khung lạ còn sót trên bus: bỏ trước khi thử, đếm foreign
+    junk.id  = 0x7E0;
+    junk.len = 2;
+    can.rx.push_back(junk);
+    const std::uint32_t foreign = t.stats().foreign;
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::Pass && t.stats().foreign == foreign + 1);
+
+    can.dev = FakeCan::Dev::BusOff;
+    t.process_once();
+    CHECK(t.stats().last == svc::CanResult::BusOff);
+
+    can.dev = FakeCan::Dev::Echo;           // đổi tốc độ: mở lại
+    const int opens = can.opens;
+    t.set_bitrate(500000);
+    t.process_once();
+    CHECK(can.opens == opens + 1 && can.opened_bitrate == 500000 && t.stats().last == svc::CanResult::Pass);
+    s = t.stats();
+    CHECK(s.pass + s.fail == 10u && s.fail == 4u);
+    t.reset_counters();
+    CHECK(t.stats().pass == 0 && t.stats().last == svc::CanResult::None);
+
+    FakeCan bad;
+    bad.open_ok = false;                    // không mở được: OPEN-ERR, thử lại sau 1 s
+    svc::CanLoopback t2;
+    cfg.can = &bad;
+    t2.init(cfg);
+    t2.set_bitrate(78850);
+    t2.set_enabled(true);
+    t2.process_once();
+    t2.process_once();
+    CHECK(t2.stats().last == svc::CanResult::OpenError && bad.opens == 1);
+
+    t.set_enabled(false);                   // tắt: đóng bộ điều khiển
+    t.process_once();
+    CHECK(!can.is_open);
 }

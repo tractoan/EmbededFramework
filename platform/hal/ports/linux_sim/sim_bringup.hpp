@@ -10,6 +10,8 @@
 // DI[i] nối vòng với DO[i] (jig test); EP_SIM_DI_STUCK=<mask hex> -> các DI đó kẹt mức 0.
 // IMU: cổng HDLC 0 = IMU kiểu "ln200" 400 Hz, cổng 1 = IMU kiểu "hg1700" 100 Hz;
 //      EP_SIM_IMU_OFF=<mask> -> tắt IMU tương ứng (mô phỏng mất kết nối).
+// CAN0 nối thiết bị CAN loopback (gửi trả mọi khung nhận được). EP_SIM_CAN0 = echo (mặc định) | silent (không có
+// thiết bị) | corrupt (trả sai dữ liệu) | busoff (bộ điều khiển bus-off: gửi lỗi) | none (board không có CAN).
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -123,6 +125,29 @@ private:
     std::chrono::steady_clock::time_point next_;
 };
 
+// CAN0 giả lập + thiết bị echo trên bus. Bộ đệm nhận cố định (không heap sau khởi động).
+class SimCan final : public ICan {
+public:
+    enum class Mode : std::uint8_t { Echo, Silent, Corrupt, BusOff };
+    explicit SimCan(Mode m) : mode_(m) {}
+    core::Status open(const CanConfig& cfg) override;
+    void close() override;
+    core::Status write(const CanFrame& f, std::uint32_t timeout_ms) override;
+    core::Status read(CanFrame& f, std::uint32_t timeout_ms) override;
+    CanStatus status() const override;
+
+private:
+    static constexpr std::size_t kQueue = 16;
+    Mode mode_;
+    mutable std::mutex m_;
+    std::condition_variable cv_;
+    CanFrame q_[kQueue];
+    std::size_t head_ = 0, count_ = 0;
+    bool open_ = false;
+    std::uint32_t bitrate_ = 0;
+    std::uint8_t tec_ = 0;
+};
+
 // Tập tài nguyên bring-up của board mô phỏng.
 class SimBringupHw {
 public:
@@ -137,8 +162,11 @@ public:
     IGpio* input(std::size_t i) { return i < kDigital ? inputs_[i].get() : nullptr; }
     IGpio* output(std::size_t i) { return i < kDigital ? outputs_[i].get() : nullptr; }
     IHdlcPort* hdlc(std::size_t i) { return i < kHdlc ? hdlc_[i].get() : nullptr; }
+    std::size_t can_count() const { return can_ ? 1 : 0; }
+    ICan* can(std::size_t i) { return i == 0 ? can_.get() : nullptr; }
 
 private:
+    std::unique_ptr<SimCan> can_;
     std::unique_ptr<IUart> serials_[kSerials];
     std::unique_ptr<SimGpio> outputs_[kDigital];
     std::unique_ptr<SimWiredInput> inputs_[kDigital];

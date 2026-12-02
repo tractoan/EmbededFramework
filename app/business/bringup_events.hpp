@@ -27,6 +27,7 @@ inline constexpr EventId kGnssTxRequest    = kBase + 7;   // GnssTxHeader + byte
 inline constexpr EventId kStatusText       = kBase + 8;   // StatusHeader + văn bản (không có '\0')
 inline constexpr EventId kGnssFix          = kBase + 9;   // record device::GnssFix (giải mã NMEA: giờ, ngày, lat, lon...)
 inline constexpr EventId kOutputArmRequest = kBase + 10;  // inline OutputArmRequest       (arm / disarm DO: giao diện / CLI)
+inline constexpr EventId kCanStatus        = kBase + 11;  // record CanStatus              (can.report_ms)
 
 inline constexpr std::size_t kMaxSerial     = 16;    // ok_mask/tested_mask 16 bit
 inline constexpr std::size_t kGnssChunkMax  = 512;   // byte GNSS tối đa trong một event
@@ -55,6 +56,26 @@ struct BringupStatus {
     std::uint8_t gcs_port;      // 0xFF = không có
     std::uint8_t gnss_port;
     std::uint8_t serial_count;
+};
+
+// Kết quả kiểm tra CAN qua thiết bị loopback (record).
+struct CanStatus {
+    std::uint32_t time_ms;
+    std::uint32_t pass;
+    std::uint32_t fail;
+    std::uint32_t tx_frames;
+    std::uint32_t rx_frames;
+    std::uint32_t foreign;      // khung không phải phản hồi
+    std::uint32_t bitrate;      // tốc độ thực (0 = không biết)
+    std::uint32_t tx_id;
+    std::uint32_t last_rx_id;
+    std::uint16_t latency_ms;
+    std::uint8_t result;        // svc::CanResult
+    std::uint8_t bus_state;     // hal::CanBusState
+    std::uint8_t tx_errors;     // TEC
+    std::uint8_t rx_errors;     // REC
+    std::uint8_t enabled;
+    std::uint8_t present;       // board có CAN
 };
 
 struct LoopbackHeader {

@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "hal/can.hpp"
 #include "hal/gpio.hpp"
 #include "hal/hdlc.hpp"
 #include "hal/i2c.hpp"
@@ -43,6 +44,8 @@ public:
     virtual IGpio* digital_output(std::size_t /*index*/) { return nullptr; }  // đã cấu hình Output
     virtual std::size_t hdlc_count() const { return 0; }
     virtual IHdlcPort* hdlc(std::size_t /*index*/) { return nullptr; }       // SDLC/HDLC đồng bộ
+    virtual std::size_t can_count() const { return 0; }
+    virtual ICan* can(std::size_t /*index*/) { return nullptr; }             // CAN 2.0
 };
 
 // Do board port được chọn lúc build cung cấp.

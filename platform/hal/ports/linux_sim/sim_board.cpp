@@ -50,6 +50,8 @@ public:
     IGpio* digital_output(std::size_t i) override { return bringup_.output(i); }
     std::size_t hdlc_count() const override { return sim::SimBringupHw::kHdlc; }
     IHdlcPort* hdlc(std::size_t i) override { return bringup_.hdlc(i); }
+    std::size_t can_count() const override { return bringup_.can_count(); }
+    ICan* can(std::size_t i) override { return bringup_.can(i); }
 
     [[noreturn]] void reset() override {
         std::fputs("[SIM] board reset\n", stdout);

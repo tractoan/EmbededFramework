@@ -7,7 +7,7 @@
 |---|---|
 | Phiên bản tài liệu | 1.11 |
 | Ứng với code | `main` @ `bb0cdf0` (sau PR #17) – `62c0d71` (sau PR #13) + cảm biến nhiệt qua `SensorScheduler` (PR #14) + hoàn thiện cấu hình cảm biến (PR #15) + runtime (PR #16) + SMP: CPU affinity, pool buffer lock-free, mutex PriorityInherit; bổ sung của nhánh `claude/vibrant-dirac-qrpici` (sản phẩm `hw_bringup`, xem §23) |
-| Số test tự động | 145 test case (`tests/`) – 143 chạy trên host Linux (121 của `main` + 22 của nhánh `hw_bringup`); target QNX chạy 144; port RTOS trên kernel giả lập chạy 115 (chỉ test của `main`; thêm 2 test riêng QNX, không có test riêng Linux) |
+| Số test tự động | 148 test case (`tests/`) – 146 chạy trên host Linux (121 của `main` + 25 của nhánh `hw_bringup`); target QNX chạy 147; port RTOS trên kernel giả lập chạy 115 (chỉ test của `main`; thêm 2 test riêng QNX, không có test riêng Linux) |
 
 ---
 
@@ -135,6 +135,7 @@ Mã do nhánh `claude/vibrant-dirac-qrpici` (sản phẩm `hw_bringup`) thêm d�
 | SRC-108 | `hw_bringup` dùng **MAVLink v1**; hỗ trợ kiểu bản tin do công cụ **mavgen** sinh (dialect của sản phẩm trên giao thức v1 của framework) |
 | SRC-109 | Lưu tham số chỉ trong một vùng của EEPROM (vd. từ địa chỉ 4096), không đụng phần còn lại của chip |
 | SRC-110 | Port bring-up cho Zynq UltraScale+ R5 (FreeRTOS): cổng loopback chung PS UART0 + core mux (thanh ghi AXI), GUI và GNSS mỗi cổng một AXI UART Lite, DI/DO trên EMIO, IMU qua core giải mã HDLC (AXI-Lite + ngắt) |
+| SRC-111 | Kiểm tra PS CAN0 qua thiết bị CAN loopback ngoài (78 850 bit/s), báo kết quả lên giao diện bằng bản tin MAVLink riêng; Zynq R5, `linux_cpu` (SocketCAN) và mô phỏng |
 
 | Mã | Quyết định thiết kế rút ra từ thảo luận |
 |---|---|
@@ -248,6 +249,10 @@ Macro cấu hình hiện có (mặc định): `EP_CFG_MAX_EVENT_SUBSCRIBERS` 16 
 | HAL-106 | `ISerialMux` + `IBoard::serial_mux(i, ch)` (mặc định: không có): nhiều cổng chung một UART, nối một kênh mỗi lúc; mọi cổng cùng mux trả cùng `IUart` | SRC-110 | `platform/hal/include/hal/serial_mux.hpp` | `serial_bank_muxed_ports_take_turns_and_stream_pins_channel` | `VER` |
 | HAL-107 | Nối ngắt cho driver HAL không phụ thuộc RTOS: `hal::set_irq_connect_function` (target cài, vd. `xPortInstallInterruptHandler` + `vPortEnableInterrupt`), `hal::connect_irq` trả false khi chưa cài -> driver thăm dò | SRC-110 | `platform/hal/include/hal/irq.hpp`, `target_zynqmp_r5_freertos.cpp` | Biên dịch + link R5 (`r5-bringup`) | `CMP` |
 | HAL-108 | Board `zynqmp_r5`, `EP_ZYNQMP_R5_BRINGUP=1`: 12 serial qua core mux dạng ma trận (`UartCrossbar`: A_RX[core] = cổng, B_TX[cổng] = core; base `EP_ZYNQMP_R5_UART_XBAR_BASE`) (cổng loopback: PS UART0 + `UartChannelMux` nối UART0 ↔ cổng khi thử; cổng có UART riêng, nối lúc khởi động: `EP_ZYNQMP_R5_UARTLITE_PORT` = AXI UART Lite #1 – giao diện, `EP_ZYNQMP_R5_UARTLITE2_PORT` = AXI UART Lite #2 – GNSS), DI/DO trên EMIO (`_DI_EMIO`/`_DI_COUNT`, `_DO_EMIO`/`_DO_COUNT`, DO tắt lúc khởi động), 2 `ImuCorePort` (bản đồ thanh ghi đề xuất `imu_core_regs.hpp`: CTRL/STATUS W1C/RX_LEN/bộ đếm/cửa sổ 256 B; ISR chép khung vào vòng đệm 4 khung rồi nhả cửa sổ; không ngắt thì thăm dò); địa chỉ IP trong PL bắt buộc đặt bằng `-D` (`#error` nếu thiếu); `static_assert` vùng EMIO | SRC-110, HAL-106, HAL-107 | `platform/hal/ports/zynqmp_r5/` | Job CI `r5-bringup`: biên dịch + link với BSP (embeddedsw + driver uartlite), 0 cảnh báo; chưa chạy trên phần cứng | `CMP` |
+| HAL-109 | `ICan` (khung CAN 2.0 ≤ 8 byte, chuẩn/mở rộng, RTR; `open(bitrate)`, `write/read` có timeout, `status()`: trạng thái bus + TEC/REC + tốc độ thực) + `IBoard::can(i)` (mặc định: không có); `can_bit_timing()`: tìm prescaler/TSEG1/TSEG2/SJW gần tốc độ nhất, điểm lấy mẫu ~80 %, sai số ≤ 0,5 % | SRC-111 | `platform/hal/include/hal/can.hpp`, `platform/hal/src/can_timing.cpp` | `can_bit_timing_standard_and_odd_rates` | `VER` |
+| HAL-110 | CAN giả lập trong `linux_sim` + thiết bị echo (`EP_SIM_CAN0` = echo / silent / corrupt / busoff / none), bit timing như Zynq (100 MHz) | SRC-111 | `platform/hal/ports/linux_sim/sim_bringup.cpp` | Firmware mô phỏng (5 chế độ), firmware TSan | `SIM` |
+| HAL-111 | CAN trên `linux_cpu` qua SocketCAN (`can0=` / `EP_CAN0`): khung lỗi -> trạng thái bus/TEC/REC; tốc độ do `ip link` đặt (unit systemd); cảnh báo lỗi mở chỉ in khi lỗi đổi | SRC-111 | `platform/hal/ports/linux_cpu/linux_peripherals.cpp` | Biên dịch; nhánh lỗi (kernel không có `PF_CAN`) chạy trên host; chưa thử với CAN thật/vcan | `CMP` |
+| HAL-112 | CAN0 của Zynq R5 qua `XCanPs` (thăm dò FIFO, bit timing tự tính từ `EP_ZYNQMP_R5_CAN_CLK_HZ`, dữ liệu DB0 ở bit 31:24), trạng thái từ SR.ESTAT/ERRWRN + bộ đếm lỗi | SRC-111 | `platform/hal/ports/zynqmp_r5/zynqmp_r5_board.cpp` | Job CI `r5-bringup` (BSP có driver canps) | `CMP` |
 
 ## 8. Device – DEV
 
@@ -304,6 +309,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | SVC-103 | `DigitalOutputs`: nhóm cổng số ra (`device::IDigitalOutputs`) là **một** `Output<{mask, value}>` loại Actuator, chế độ trực tiếp; an toàn = tắt mọi kênh (khởi động, disarm/failsafe, deadman, tắt máy); chưa arm → `Busy`; `set()` từ chối kênh không tồn tại (`InvalidArg`), đếm lỗi ghi | SRC-105, DD-06, ACT-003 | `services/include/services/digital_outputs.hpp` | `digital_outputs_is_a_safe_actuator` | `VER` |
 | SVC-104 | `SerialStreamPort`: `hal::IUart` trên một cổng Stream của `ISerialPorts` – `read()` chờ tối đa timeout (thăm dò), trả 0 **ngay** khi cổng không còn Stream (task cảm biến nghỉ, không tranh byte với loopback); `write()` chỉ khi Stream; `open()` đặt Stream + baud; tap byte thô một-đọc | SRC-107, SNS-004 | `services/include/services/serial_stream_port.hpp` | `serial_stream_port_reads_taps_and_yields_to_loopback`, `gnss_sensor_task_over_serial_stream_port` | `VER` |
 | SVC-105 | `SerialPortBank`: cổng sau mux (`PortConfig::mux`/`mux_channel`) – nhóm theo mux, mỗi lần thử loopback là một giao dịch trong khóa của nhóm (chọn kênh, mở/đặt baud của cổng, bỏ byte cũ, gửi, chờ); cổng Stream ghim kênh (cổng khác bỏ lượt, đếm `skipped`), `write()` chỉ khi đang ghim; không ghép cặp với cổng sau mux | SRC-110, HAL-106 | `services/src/serial_port_bank.cpp` | `serial_bank_muxed_ports_take_turns_and_stream_pins_channel` (TSan sạch) | `VER` |
+| SVC-106 | `CanLoopback`: thread riêng, mỗi chu kỳ bỏ khung cũ, gửi khung thử 8 byte (`0xCA`, seq, LFSR, CRC16) rồi chờ khung trả về đúng dữ liệu (+ ID nếu đặt); PASS / TIMEOUT / MISMATCH / OPEN-ERR / BUS-OFF / TX-ERR, độ trễ, khung lạ; đổi tốc độ/ID/bật-tắt lúc chạy | SRC-111 | `services/src/can_loopback.cpp` | `can_loopback_results_and_frame_checks` | `VER` |
 
 ## 12. Lấy mẫu cảm biến – SNS
 
@@ -386,7 +392,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | COMM-101 | ~~MAVLink v2 (`ep_proto_mavlink2`)~~ – **đã bỏ** (SRC-108): thay bằng COMM-103 trên giao thức v1 | SRC-03, SRC-101, SRC-108 | – | – | `DROP` |
 | COMM-102 | ~~Dialect `bringup` cho MAVLink v2 (62000–62005, struct viết tay)~~ – **đã bỏ** (SRC-108): thay bằng COMM-104 | SRC-101, SRC-102, SRC-108 | – | – | `DROP` |
 | COMM-103 | MAVLink v1 mở rộng được bằng dialect của sản phẩm: `Map::messages` (`MessageSet`: danh sách `MessageInfo` hoặc bảng 256 phần tử `MAVLINK_MESSAGE_LENGTHS`/`CRCS` của mavgen) cho parser/encode/probe; `Map::dialect` (`IDialect::on_event` / `on_message`, gửi qua `Sender` thread-safe); adapter header-only `mavlink/mavgen.hpp` (`to_message()` → `mavlink_msg_<x>_decode()`, `EP_MAVGEN_SEND`, `send_message()`); sản phẩm không có dialect giữ nguyên | SRC-108, COMM-005, DD-101 | `communication/mavlink/include/mavlink/{dialect,mavgen}.hpp` | `bringup_mavlink_v1_*`, `test_mavlink.cpp` | `VER` |
-| COMM-104 | Dialect `bringup` v1: bản tin 180–185 (BRINGUP_STATUS, SERIAL_LOOPBACK_STATUS, IO_STATUS (+`output_state`), OUTPUT_SET, IMU_DATA, GNSS_FIX) + GPS_RAW_INT, SERIAL_CONTROL, STATUSTEXT, NAMED_VALUE_FLOAT từ `common_subset.xml` (enum MAV_CMD/MAV_RESULT/SERIAL_CONTROL…); mã C mavgen ở `communication/mavlink/dialects/bringup/generated` (`ep_mavlink_bringup`, include SYSTEM) | SRC-108, DD-101, DD-103 | `tools/mavlink/bringup.xml`, `communication/mavlink/dialects/bringup/`, `products/hw_bringup/mavlink_dialect.cpp` | `bringup_mavlink_v1_telemetry_decodes_with_mavgen_library`, `bringup_mavlink_v1_accepts_mavgen_packed_messages`, ctest `mavlink_dialect_check` | `VER` |
+| COMM-104 | Dialect `bringup` v1: bản tin 180–186 (BRINGUP_STATUS, SERIAL_LOOPBACK_STATUS, IO_STATUS (+`output_state`), OUTPUT_SET, IMU_DATA, GNSS_FIX, CAN_LOOPBACK_STATUS) + GPS_RAW_INT, SERIAL_CONTROL, STATUSTEXT, NAMED_VALUE_FLOAT từ `common_subset.xml` (enum MAV_CMD/MAV_RESULT/SERIAL_CONTROL…); mã C mavgen ở `communication/mavlink/dialects/bringup/generated` (`ep_mavlink_bringup`, include SYSTEM) | SRC-108, DD-101, DD-103 | `tools/mavlink/bringup.xml`, `communication/mavlink/dialects/bringup/`, `products/hw_bringup/mavlink_dialect.cpp` | `bringup_mavlink_v1_telemetry_decodes_with_mavgen_library`, `bringup_mavlink_v1_accepts_mavgen_packed_messages`, ctest `mavlink_dialect_check` | `VER` |
 
 ## 16. Utils – UTIL
 
@@ -421,6 +427,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | PROD-101 | `hw_bringup`: bring-up phần cứng qua MAVLink v1 + dialect mavgen (serial + UDP 14560) – yêu cầu chi tiết, có mã riêng (SER/GNS/DIO/IMU/MAV…) ở `products/hw_bringup/REQUIREMENTS.md` | SRC-101, SRC-102, SRC-108 | `products/hw_bringup/` | Test module + dialect; firmware mô phỏng + công cụ `tools/mavlink/bringup_gcs.py`, pymavlink | `VER` |
 | PROD-102 | Module bring-up tái sử dụng (chỉ chính sách): `SerialBringup` (loopback, vai trò cổng), `GnssBringup` (cửa sổ phát hiện → loopback, fix/thô/lệnh), `IoBringup` (DI; DO qua `svc::DigitalOutputs`: tự arm theo `io.do_arm`, arm/disarm theo yêu cầu, báo khi DO bị ép an toàn), `ImuBringup` (đọc `Topic` của nhóm `SensorScheduler`) | SRC-101, SRC-103 | `app/business/*_bringup/` | `serial_bringup_loopback_report_and_roles`, `gnss_bringup_*`, `io_bringup_outputs_and_inputs`, `imu_bringup_reports_samples_and_failures` | `VER` |
 | PROD-103 | Tham số bring-up `0x12xx` (`ser.*` 0x1201–0x1203, `gnss.*` 0x1211–0x1213, `io.*` 0x1221–0x1222, `imu.*` 0x1231–0x1232), tên ≤ 16 ký tự (PARAM_* MAVLink) | SRC-101 | `app/business/app_params.hpp` | Review | `RULE` |
+| PROD-104 | `CanBringup`: tham số `can.*` (0x1241–0x1247), `kCanStatus` mỗi `can.report_ms`, thông báo PASS↔FAIL (≤ 1 / 5 s) và đổi trạng thái bus, CLI `can`; bản tin `CAN_LOOPBACK_STATUS` (186) | SRC-111, SVC-106 | `app/business/can_bringup/`, `products/hw_bringup/mavlink_dialect.cpp` | `can_bringup_params_status_and_notices`, `bringup_mavlink_v1_telemetry_decodes_with_mavgen_library` | `VER` |
 
 ## 19. Kiểm chứng – VER
 
@@ -443,6 +450,7 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | VER-101 | MAVLink v1 + dialect: test giải khung firmware bằng thư viện C của mavgen (`mavlink_parse_char`) và đưa khung do `mavlink_msg_<x>_pack()` đóng gói vào firmware; firmware mô phỏng đọc bằng pymavlink (dialect sinh bởi mavgen, wire 1.0: 0 lỗi); `tools/mavlink/mavlink_dialect.py --check` (XML ↔ mã sinh ↔ bảng của giao thức) trong ctest | COMM-103, COMM-104 | `VER` |
 | VER-102 | Port `linux_cpu` trên pty (ngoài repo): 12 pty, 10 có "giắc" loopback, 1 máy thu GNSS giả, 1 cầu nối GCS ↔ UDP | HAL-102, TGT-101 | `SIM` |
 | VER-103 | Job CI `r5-bringup`: `hw_bringup` cho Cortex-R5F với tài nguyên bring-up (`xparameters.h` giả lập có AXI UART Lite, `fetch_deps.sh` thêm driver uartlite) – link đủ, 0 cảnh báo | HAL-108 | `CMP` |
+| VER-104 | CAN: test dịch vụ/module với bộ điều khiển giả; firmware mô phỏng ở 5 chế độ thiết bị; GUI (`bringup_gcs.py`) và pymavlink (mavgen wire 1.0) đọc `CAN_LOOPBACK_STATUS`, đổi `can.bitrate` lúc chạy | HAL-110, SVC-106, PROD-104 | `SIM` |
 
 ## 20. Lỗi & nợ kỹ thuật đã biết – DEF
 
@@ -520,10 +528,12 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | `test_fd_uart.cpp` | `fd_uart_nonblocking_io_and_timeouts_over_pty` | HAL-014 |
 | `test_utils.cpp` (nhánh hw_bringup) | `utils_crc_known_vectors` (thêm X-25) | UTIL-101 |
 | `test_bringup_mavlink.cpp` | `bringup_mavlink_v1_telemetry_decodes_with_mavgen_library`, `bringup_mavlink_v1_accepts_mavgen_packed_messages` | COMM-103, COMM-104, PROD-101 |
+| `test_bringup_modules.cpp` | `can_bringup_params_status_and_notices` | PROD-104 |
 | `test_nmea.cpp` | `nmea_gga_rmc_reference_sentences`, `nmea_hemispheres_talkers_and_invalid_fix`, `nmea_robustness` | DEV-104 |
 | | `nmea_fix_parser_one_fix_per_epoch`, `nmea_fix_parser_as_stream_sensor_task` | DEV-105, SNS-004 |
 | `test_bringup_services.cpp` | `serial_bank_loopback_stream_and_pairs`, `serial_bank_cross_pair_pass` | SVC-101 |
 | | `serial_bank_muxed_ports_take_turns_and_stream_pins_channel` | SVC-105, HAL-106 |
+| | `can_bit_timing_standard_and_odd_rates`, `can_loopback_results_and_frame_checks` | HAL-109, SVC-106 |
 | | `imu_decode_formats`, `hdlc_imu_driver_counters_and_software_fcs`, `hdlc_imu_blocking_read_with_sensor_scheduler` | DEV-102, DEV-103, HAL-101, SNS-003 |
 | | `digital_io_banks` | DEV-101 |
 | | `digital_outputs_is_a_safe_actuator` | SVC-103, ACT-003 |
@@ -566,4 +576,4 @@ Event đang dùng: `sys::kSystemStarted/kSystemShutdown` · `svc::evt::kParamCha
 | [#15](https://github.com/tractoan/EmbededFramework/pull/15) | Hoàn thiện cấu hình cảm biến: event kết quả + thời gian Apply, tắt chia lát, hủy an toàn, nhường khóa yield-trước | SRC-24, SNS-025…027, DEF-011 |
 | [#16](https://github.com/tractoan/EmbededFramework/pull/16) | Runtime: tick không trôi + overrun, làn ưu tiên event, mutex PI cho GPIO MMIO, kiểm tra phân lớp ở mức include | SRC-25, ARCH-005/011, APP-003/008, DEF-001/002/006/007 |
 | [#17](https://github.com/tractoan/EmbededFramework/pull/17) | SMP & OSAL: CPU affinity mọi port, pool buffer lock-free, `MutexKind` + PIP uC/OS-II theo loại có thu hồi; kernel giả: FreeRTOS SMP, uC/OS-II PIP | SRC-26, OSAL-011/013/014, MSG-008, DEF-003/004/005 |
-| nhánh `claude/vibrant-dirac-qrpici` (chưa merge) | Sản phẩm `hw_bringup`: HAL mảng + HDLC, port/target `linux_cpu`, bring-up trên Zynq R5 (UART0 + mux, EMIO, core IMU), GPIO v1/v2, MAVLink v1 + dialect kiểu mavgen, `SerialPortBank`, GNSS là cảm biến của framework (`SerialStreamPort` + `StreamSensorTask<NmeaFixParser>`), IMU qua `SensorScheduler`, DO qua `svc::DigitalOutputs` (Output loại Actuator); sửa DEF-101…104, DEF-106…108 | HAL-101…104, DEV-101…105, SVC-101…104, COMM-103/104, UTIL-101, TGT-101, PROD-101…103, VER-101/102 |
+| nhánh `claude/vibrant-dirac-qrpici` (chưa merge) | Sản phẩm `hw_bringup`: HAL mảng + HDLC, port/target `linux_cpu`, bring-up trên Zynq R5 (UART0 + mux, EMIO, core IMU), kiểm tra CAN0 qua thiết bị loopback, GPIO v1/v2, MAVLink v1 + dialect kiểu mavgen, `SerialPortBank`, GNSS là cảm biến của framework (`SerialStreamPort` + `StreamSensorTask<NmeaFixParser>`), IMU qua `SensorScheduler`, DO qua `svc::DigitalOutputs` (Output loại Actuator); sửa DEF-101…104, DEF-106…108 | HAL-101…104, DEV-101…105, SVC-101…104, COMM-103/104, UTIL-101, TGT-101, PROD-101…103, VER-101/102 |

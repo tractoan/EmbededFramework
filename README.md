@@ -983,7 +983,7 @@ cmake -B build-cpu -DEP_TARGET=linux_cpu -DEP_PRODUCT=hw_bringup
 ```
 
 Mô phỏng: `-DEP_PRODUCT=hw_bringup` với target mặc định `linux_sim`. Sản phẩm dùng `communication/mavlink/` (MAVLink v1)
-với dialect `tools/mavlink/bringup.xml` (bản tin 180–185, `SERIAL_CONTROL` cho GNSS) qua mã C do mavgen sinh
+với dialect `tools/mavlink/bringup.xml` (bản tin 180–186, `SERIAL_CONTROL` cho GNSS) qua mã C do mavgen sinh
 (`communication/mavlink/dialects/bringup/generated`), trên cổng serial và – khi target có mạng – UDP 14560.
 Chi tiết: [`products/hw_bringup/README.md`](products/hw_bringup/README.md); yêu cầu:
 [`products/hw_bringup/REQUIREMENTS.md`](products/hw_bringup/REQUIREMENTS.md).

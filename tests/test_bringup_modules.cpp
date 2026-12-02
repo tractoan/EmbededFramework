@@ -398,3 +398,80 @@ TEST(imu_bringup_reports_samples_and_failures) {
     m.on_tick(now + 100);
     CHECK(c.has_text("IMU0 (ln200): no valid frame"));
 }
+
+#include "can_bringup/can_bringup.hpp"
+
+namespace {
+struct EchoCan final : hal::ICan {
+    bool echo = true, is_open = false;
+    std::uint32_t br = 0;
+    std::deque<hal::CanFrame> q;
+    core::Status open(const hal::CanConfig& c) override {
+        is_open = true;
+        br   = c.bitrate;
+        return core::Status::Ok;
+    }
+    void close() override { is_open = false; }
+    core::Status write(const hal::CanFrame& f, std::uint32_t) override {
+        if (echo) q.push_back(f);
+        return core::Status::Ok;
+    }
+    core::Status read(hal::CanFrame& f, std::uint32_t) override {
+        if (q.empty()) return core::Status::Timeout;
+        f = q.front();
+        q.pop_front();
+        return core::Status::Ok;
+    }
+    hal::CanStatus status() const override {
+        hal::CanStatus s;
+        s.state   = is_open ? hal::CanBusState::Active : hal::CanBusState::Stopped;
+        s.bitrate = is_open ? br : 0;
+        return s;
+    }
+};
+}  // namespace
+
+TEST(can_bringup_params_status_and_notices) {
+    Ctx c;
+    EchoCan can;
+    svc::CanLoopback tester;
+    svc::CanLoopback::Config cfg;
+    cfg.can = &can;
+    tester.init(cfg);
+    app::CanBringup m(&tester, true);
+    CHECK(core::is_ok(m.on_init(c.ctx)));
+    // tham số -> dịch vụ (không chạy thread trong test: gọi process_once trực tiếp)
+    c.params.set(app::params::kCanTxId, 0x321);
+    for (const auto& e : std::vector<msg::Event>(c.rec.events)) m.on_event(e);
+    tester.process_once();
+    CHECK(can.br == 78850 && tester.stats().tx_id == 0x321 && tester.stats().last == svc::CanResult::Pass);
+    m.on_tick(1000);
+    bu::CanStatus cs{};
+    CHECK(c.last_record(bu::kCanStatus, cs) && cs.present == 1 && cs.enabled == 1 && cs.pass == 1 &&
+          cs.result == static_cast<std::uint8_t>(svc::CanResult::Pass) && cs.tx_id == 0x321 && cs.bitrate == 78850);
+    CHECK(c.has_text("CAN0 loopback PASS"));
+
+    can.echo = false;                         // thiết bị loopback bị rút
+    tester.process_once();
+    m.on_tick(2000);                          // < 5 s sau lần báo trước: chưa báo FAIL (chống dồn dập)
+    CHECK(!c.has_text("CAN0 loopback FAIL"));
+    m.on_tick(7000);
+    CHECK(c.has_text("CAN0 loopback FAIL (TIMEOUT)"));
+
+    char off[] = "can off";                   // CLI -> tham số -> dịch vụ tắt
+    CaptureOut out;
+    c.cli.execute(off, out);
+    for (const auto& e : std::vector<msg::Event>(c.rec.events)) m.on_event(e);
+    CHECK(!tester.stats().enabled);
+    char st[] = "can";
+    CaptureOut so;
+    c.cli.execute(st, so);
+    CHECK(so.text.find("CAN0 off") != std::string::npos && so.text.find("fail 1") != std::string::npos);
+
+    Ctx c2;                                   // board không có CAN
+    app::CanBringup none(nullptr, false);
+    none.on_init(c2.ctx);
+    none.on_start();
+    none.on_tick(100);
+    CHECK(c2.has_text("not available") && c2.last_record(bu::kCanStatus, cs) && cs.present == 0);
+}

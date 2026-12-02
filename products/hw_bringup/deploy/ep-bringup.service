@@ -11,6 +11,10 @@ After=multi-user.target
 Environment=EP_BOARD_CONF=/etc/ep_board.conf
 StateDirectory=ep_bringup
 WorkingDirectory=/var/lib/ep_bringup
+# CAN0 (SocketCAN): tốc độ bus đặt trước khi chạy (firmware không có CAP_NET_ADMIN). Bỏ dòng nếu board không có CAN.
+ExecStartPre=+-/sbin/ip link set can0 down
+ExecStartPre=+-/sbin/ip link set can0 type can bitrate 78850 restart-ms 100
+ExecStartPre=+-/sbin/ip link set can0 up
 ExecStart=/usr/local/bin/ep_bringup
 Restart=always
 RestartSec=1

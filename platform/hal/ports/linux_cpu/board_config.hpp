@@ -34,6 +34,10 @@ inline constexpr const char* kDigitalOutput[kDigitalOutputCount] = {
 // hdlc<i>: "synclink:/dev/ttySLGx" | "nhdlc:/dev/ttyX" | "chardev:/dev/x" | "packet:hdlcX"
 inline constexpr const char* kHdlc[kHdlcCount] = {"synclink:/dev/ttySLG0", "synclink:/dev/ttySLG1"};
 
+// can<i>: tên giao diện SocketCAN ("" = không có). Tốc độ đặt bằng: ip link set can0 type can bitrate 78850
+inline constexpr int kCanCount = 1;
+inline constexpr const char* kCan[kCanCount] = {"can0"};
+
 inline constexpr const char* kNvram = "ep_nvram.bin";   // tương đối: thư mục làm việc của tiến trình
 
 }  // namespace hal::linux_cpu::config

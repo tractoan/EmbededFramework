@@ -32,6 +32,7 @@ extern "C" {
 #include "hal/irq.hpp"
 #include "imu_core_regs.hpp"
 extern "C" {
+#include "xcanps.h"
 #include "xuartlite.h"
 }
 #endif
@@ -185,6 +186,17 @@ extern "C" {
 #endif
 #ifndef EP_ZYNQMP_R5_IMU1_IRQ
 #define EP_ZYNQMP_R5_IMU1_IRQ 0u
+#endif
+// CAN của PS (XCanPs, thăm dò FIFO) – mặc định CAN0; clock tham chiếu CAN để tính bit timing.
+#ifndef EP_ZYNQMP_R5_CAN0
+#define EP_ZYNQMP_R5_CAN0 EP_ZYNQMP_R5_KEY(XCANPS, 0)
+#endif
+#ifndef EP_ZYNQMP_R5_CAN_CLK_HZ
+#ifdef XPAR_XCANPS_0_CAN_CLK_FREQ_HZ
+#define EP_ZYNQMP_R5_CAN_CLK_HZ XPAR_XCANPS_0_CAN_CLK_FREQ_HZ
+#else
+#define EP_ZYNQMP_R5_CAN_CLK_HZ 100000000u
+#endif
 #endif
 static_assert(EP_ZYNQMP_R5_SERIAL_COUNT >= 1 && EP_ZYNQMP_R5_SERIAL_COUNT <= 16, "EP_ZYNQMP_R5_SERIAL_COUNT: 1..16");
 static_assert(EP_ZYNQMP_R5_XBAR_PORT0 + EP_ZYNQMP_R5_SERIAL_COUNT <= EP_ZYNQMP_R5_XBAR_B_COUNT,
@@ -548,6 +560,112 @@ private:
     bool ready_ = false;
 };
 
+// ------------------------------------------------------------- CAN (PS)
+// Thăm dò FIFO (64 khung RX): ở 78,85 kbit/s một khung ~1,6 ms -> nhịp đọc 1 ms đủ.
+class PsCan final : public ICan {
+public:
+    explicit PsCan(Key key) : key_(key) {}
+
+    Status open(const CanConfig& cfg) override {
+        CanTiming t;   // XCanPs: BRP 1..256, TS1 1..16, TS2 1..8, SJW 1..4
+        if (!can_bit_timing(EP_ZYNQMP_R5_CAN_CLK_HZ, cfg.bitrate, t)) return Status::InvalidArg;
+        XCanPs_Config* c = XCanPs_LookupConfig(key_);
+        if (c == nullptr || XCanPs_CfgInitialize(&dev_, c, c->BaseAddr) != XST_SUCCESS) return Status::NotFound;
+        XCanPs_EnterMode(&dev_, XCANPS_MODE_CONFIG);
+        while (XCanPs_GetMode(&dev_) != XCANPS_MODE_CONFIG) {}
+        XCanPs_SetBaudRatePrescaler(&dev_, static_cast<u8>(t.prescaler - 1));
+        XCanPs_SetBitTiming(&dev_, static_cast<u8>(t.sjw - 1), static_cast<u8>(t.tseg2 - 1), static_cast<u8>(t.tseg1 - 1));
+        const u8 mode = cfg.listen_only ? XCANPS_MODE_SNOOP : XCANPS_MODE_NORMAL;
+        XCanPs_EnterMode(&dev_, mode);
+        for (int i = 0; i < 100 && XCanPs_GetMode(&dev_) != mode; ++i) wait_1ms();   // chờ đồng bộ bus (11 bit lặn)
+        bitrate_ = t.actual;
+        ready_   = XCanPs_GetMode(&dev_) == mode;
+        return ready_ ? Status::Ok : Status::Timeout;
+    }
+    void close() override {
+        if (ready_) XCanPs_EnterMode(&dev_, XCANPS_MODE_CONFIG);
+        ready_ = false;
+    }
+
+    Status write(const CanFrame& f, std::uint32_t timeout_ms) override {
+        if (!ready_) return Status::NotSupported;
+        if (state() == CanBusState::BusOff) return Status::Error;
+        for (std::uint32_t waited = 0; XCanPs_IsTxFifoFull(&dev_); ++waited) {
+            if (waited >= timeout_ms) return Status::Timeout;
+            wait_1ms();
+        }
+        u32 frame[4];
+        frame[0] = f.extended ? XCanPs_CreateIdValue((f.id >> 18) & 0x7FFu, 1u, 1u, f.id & 0x3FFFFu, f.rtr ? 1u : 0u)
+                              : XCanPs_CreateIdValue(f.id & 0x7FFu, f.rtr ? 1u : 0u, 0u, 0u, 0u);
+        const u32 len = f.len > 8 ? 8u : f.len;
+        frame[1]      = XCanPs_CreateDlcValue(len);
+        frame[2]      = pack(f.data);       // DW1: DB0 ở bit 31:24 ... DB3 ở bit 7:0
+        frame[3]      = pack(f.data + 4);   // DW2: DB4..DB7
+        return XCanPs_Send(&dev_, frame) == XST_SUCCESS ? Status::Ok : Status::Busy;
+    }
+
+    Status read(CanFrame& f, std::uint32_t timeout_ms) override {
+        if (!ready_) return Status::NotSupported;
+        for (std::uint32_t waited = 0; XCanPs_IsRxEmpty(&dev_); ++waited) {
+            if (waited >= timeout_ms) return Status::Timeout;
+            wait_1ms();
+        }
+        u32 frame[4];
+        if (XCanPs_Recv(&dev_, frame) != XST_SUCCESS) return Status::Error;
+        f.extended = (frame[0] & XCANPS_IDR_IDE_MASK) != 0;
+        const u32 id1 = (frame[0] & XCANPS_IDR_ID1_MASK) >> XCANPS_IDR_ID1_SHIFT;
+        if (f.extended) {
+            f.id  = (id1 << 18) | ((frame[0] & XCANPS_IDR_ID2_MASK) >> XCANPS_IDR_ID2_SHIFT);
+            f.rtr = (frame[0] & XCANPS_IDR_RTR_MASK) != 0;
+        } else {
+            f.id  = id1;
+            f.rtr = (frame[0] & XCANPS_IDR_SRR_MASK) != 0;
+        }
+        const u32 dlc = (frame[1] & XCANPS_DLCR_DLC_MASK) >> XCANPS_DLCR_DLC_SHIFT;
+        f.len         = static_cast<std::uint8_t>(dlc > 8 ? 8 : dlc);
+        unpack(frame[2], f.data);
+        unpack(frame[3], f.data + 4);
+        return Status::Ok;
+    }
+
+    CanStatus status() const override {
+        CanStatus s;
+        s.bitrate = bitrate_;
+        if (!ready_) return s;   // Stopped
+        u8 rx = 0, tx = 0;
+        XCanPs_GetBusErrorCounter(const_cast<XCanPs*>(&dev_), &rx, &tx);
+        s.rx_errors = rx;
+        s.tx_errors = tx;
+        s.state     = state();
+        return s;
+    }
+
+private:
+    static u32 pack(const std::uint8_t* d) {
+        return (static_cast<u32>(d[0]) << 24) | (static_cast<u32>(d[1]) << 16) | (static_cast<u32>(d[2]) << 8) | d[3];
+    }
+    static void unpack(u32 w, std::uint8_t* d) {
+        d[0] = static_cast<std::uint8_t>(w >> 24);
+        d[1] = static_cast<std::uint8_t>(w >> 16);
+        d[2] = static_cast<std::uint8_t>(w >> 8);
+        d[3] = static_cast<std::uint8_t>(w);
+    }
+    CanBusState state() const {
+        const u32 sr = XCanPs_ReadReg(dev_.CanConfig.BaseAddr, XCANPS_SR_OFFSET);
+        switch ((sr & XCANPS_SR_ESTAT_MASK) >> XCANPS_SR_ESTAT_SHIFT) {   // 01 active, 11 passive, 10 bus-off, 00 config
+            case 1:  return (sr & XCANPS_SR_ERRWRN_MASK) != 0 ? CanBusState::Warning : CanBusState::Active;
+            case 3:  return CanBusState::Passive;
+            case 2:  return CanBusState::BusOff;
+            default: return CanBusState::Stopped;
+        }
+    }
+
+    Key key_;
+    XCanPs dev_{};
+    volatile bool ready_ = false;
+    std::uint32_t bitrate_ = 0;
+};
+
 // ----------------------------------------- core mux = ma trận UART <-> cổng (PL, AXI)
 class UartCrossbar {
 public:
@@ -754,6 +872,8 @@ public:
     IGpio* digital_input(std::size_t i) override { return i < EP_ZYNQMP_R5_DI_COUNT ? &di_[i] : nullptr; }
     std::size_t digital_output_count() const override { return EP_ZYNQMP_R5_DO_COUNT; }
     IGpio* digital_output(std::size_t i) override { return i < EP_ZYNQMP_R5_DO_COUNT ? &do_[i] : nullptr; }
+    std::size_t can_count() const override { return 1; }
+    ICan* can(std::size_t i) override { return i == 0 ? &can0_ : nullptr; }
     std::size_t hdlc_count() const override { return 2; }
     IHdlcPort* hdlc(std::size_t i) override {
         if (i >= 2 || !imu_[i].present()) return nullptr;
@@ -780,6 +900,7 @@ private:
     PsUart serial_uart_{static_cast<Key>(EP_ZYNQMP_R5_SERIAL_UART)};   // chung cho mọi cổng sau mux
     AxiUartLite uartlite_{static_cast<Key>(EP_ZYNQMP_R5_UARTLITE)};    // giao diện
     AxiUartLite uartlite2_{static_cast<Key>(EP_ZYNQMP_R5_UARTLITE2)};  // máy thu GNSS
+    PsCan can0_{static_cast<Key>(EP_ZYNQMP_R5_CAN0)};
     UartChannelMux mux_;
     PsGpio di_[EP_ZYNQMP_R5_DI_COUNT > 0 ? EP_ZYNQMP_R5_DI_COUNT : 1];
     PsGpio do_[EP_ZYNQMP_R5_DO_COUNT > 0 ? EP_ZYNQMP_R5_DO_COUNT : 1];

@@ -12,7 +12,7 @@ foreach(_common ${EP_HAL_COMMON})
   file(GLOB _common_sources CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ports/common/${_common}/*.cpp)
   list(APPEND EP_HAL_COMMON_SOURCES ${_common_sources})
 endforeach()
-add_library(ep_hal STATIC src/wait.cpp src/irq.cpp ${EP_HAL_PORT_SOURCES} ${EP_HAL_COMMON_SOURCES})
+add_library(ep_hal STATIC src/wait.cpp src/irq.cpp src/can_timing.cpp ${EP_HAL_PORT_SOURCES} ${EP_HAL_COMMON_SOURCES})
 target_include_directories(ep_hal
   PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ports/${EP_HAL_PORT}
