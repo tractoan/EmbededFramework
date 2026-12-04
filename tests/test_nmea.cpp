@@ -150,7 +150,7 @@ std::uint64_t clock_ms() { return g_ms; }
 
 TEST(nmea_fix_parser_one_fix_per_epoch) {
     device::NmeaFixParser p;
-    F f;
+    F f{};
     CHECK_EQ(fixes_from(p, kRmc, &f), 1);                   // chưa từng thấy GGA: RMC ra fix
     CHECK((f.flags & F::kDateValid) && f.year == 1994);
     CHECK_EQ(fixes_from(p, kGga, &f), 1);                   // GGA kết thúc epoch, giữ ngày từ RMC
@@ -175,7 +175,7 @@ TEST(nmea_fix_parser_as_stream_sensor_task) {
     uart.q = kGga.substr(0, 20);                            // câu bị cắt giữa hai lần đọc
     CHECK(task.sample(&clock_ms) == core::Status::Timeout);
     uart.q += kGga.substr(20) + kRmc + kGga;
-    F f;
+    F f{};
     msg::TopicStamp st;
     CHECK(core::is_ok(task.sample(&clock_ms)));             // dừng ở fix đầu tiên
     CHECK(core::is_ok(topic.read(f, &st)) && st.sequence == 1 && f.lat_e7 == 481173000 && f.quality == 1);

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tải mã bên thứ ba (repo công khai, commit CỐ ĐỊNH) và dựng BSP tối thiểu cho các target cần SDK vendor:
-#   r5     – Xilinx embeddedsw (BSP standalone Cortex-R5, driver gpiops/uartps/iicps, FreeRTOS cho R5) + stub
-#            xparameters.h / FreeRTOSConfig.h / bspconfig.h (tools/sim/r5) -> <deps>/r5bsp/{include,lib}
+#   r5     – Xilinx embeddedsw (BSP standalone Cortex-R5, driver gpiops/uartps/iicps/uartlite/canps/emacps, FreeRTOS
+#            cho R5, lwIP 2.2.0 + port Xilinx (lwip220, chế độ socket)) + stub xparameters.h / FreeRTOSConfig.h /
+#            bspconfig.h / lwipopts.h / xlwipconfig.h / xtopology_g.c (tools/sim/r5) -> <deps>/r5bsp/{include,lib}
 #            (lib cần arm-none-eabi-gcc).
 #   nios   – BSP Nios II + uC/OS-II công khai (DECA, fpga4fun/deca_graphics), driver I2C Avalon (zephyr hal_altera),
 #            driver I2C OpenCores (myriadrf/LimeSDR-USB_GW) -> <deps>/nios/{bsp,bsp_run,oc,avalon}
@@ -46,31 +47,52 @@ fetch_r5() {
         XilinxProcessorIPLib/drivers/gpiops/src XilinxProcessorIPLib/drivers/uartps/src \
         XilinxProcessorIPLib/drivers/iicps/src XilinxProcessorIPLib/drivers/scugic/src \
         XilinxProcessorIPLib/drivers/uartlite/src XilinxProcessorIPLib/drivers/canps/src \
-        XilinxProcessorIPLib/drivers/ttcps/src lib/bsp/standalone/src ThirdParty/bsp/freertos10_xilinx
+        XilinxProcessorIPLib/drivers/ttcps/src XilinxProcessorIPLib/drivers/emacps/src \
+        lib/bsp/standalone/src ThirdParty/bsp/freertos10_xilinx \
+        ThirdParty/sw_services/lwip220/src/lwip-2.2.0/src ThirdParty/sw_services/lwip220/src/lwip-2.2.0/contrib/ports/xilinx
     rm -rf "$B" && mkdir -p "$B/include" "$B/lib"
     local SA=$E/lib/bsp/standalone/src RT=$E/ThirdParty/bsp/freertos10_xilinx/src/Source
     cp "$SA"/common/*.h "$SA"/arm/cortexr5/*.h "$SA"/arm/common/*.h "$B/include/" 2>/dev/null || true
     cp "$SA"/arm/common/gcc/*.h "$SA"/arm/cortexr5/gcc/*.h "$B/include/" 2>/dev/null || true
-    for d in gpiops uartps iicps scugic ttcps uartlite canps; do cp "$E/XilinxProcessorIPLib/drivers/$d/src/"*.h "$B/include/"; done
+    cp "$SA"/arm/cortexr5/platform/ZynqMP/*.h "$SA"/arm/cortexr5/platform/CortexR5/*.h "$B/include/"   # xparameters_ps.h
+    cp "$SA"/arm/cortexr5/platform/CortexR5/xil_mpu_r5.h "$B/include/xil_mpu.h"   # BSP Vitis cài với tên xil_mpu.h
+    for d in gpiops uartps iicps scugic ttcps uartlite canps emacps; do cp "$E/XilinxProcessorIPLib/drivers/$d/src/"*.h "$B/include/"; done
     cp "$RT"/include/*.h "$RT"/portable/GCC/ARM_CR5/*.h "$B/include/"
+    # lwIP: như BSP Vitis – header lõi + port Xilinx (arch/, netif/) chung một thư mục include
+    local LW=$E/ThirdParty/sw_services/lwip220/src/lwip-2.2.0 LX=$E/ThirdParty/sw_services/lwip220/src/lwip-2.2.0/contrib/ports/xilinx
+    cp -r "$LW"/src/include/. "$B/include/"
+    mkdir -p "$B/include/arch" "$B/include/netif"
+    cp "$LX"/include/arch/*.h "$B/include/arch/"
+    cp "$LX"/include/netif/*.h "$B/include/netif/"
     cp "$ROOT"/tools/sim/r5/*.h "$B/include/"   # stub cấu hình (thay cho file Vitis sinh ra)
     if ! command -v arm-none-eabi-gcc >/dev/null; then
         echo "r5: arm-none-eabi-gcc not found – headers only (no libxil.a / libfreertos.a)"
         return 0
     fi
     local O=$DEPS/obj/r5 F="-DARMR5 -mcpu=cortex-r5 -mfloat-abi=hard -mfpu=vfpv3-d16 -O2 -ffunction-sections -fdata-sections -I$B/include"
-    rm -rf "$O" && mkdir -p "$O/xil" "$O/rtos"
-    for c in "$E"/XilinxProcessorIPLib/drivers/{gpiops,uartps,iicps,scugic,ttcps,uartlite,canps}/src/*.c \
+    rm -rf "$O" && mkdir -p "$O/xil" "$O/rtos" "$O/lwip"
+    for c in "$E"/XilinxProcessorIPLib/drivers/{gpiops,uartps,iicps,scugic,ttcps,uartlite,canps,emacps}/src/*.c \
              "$SA"/common/{xil_assert,xil_printf,print,outbyte,inbyte,xil_sleepcommon,xil_mem,xil_util,xil_sutil,xplatform_info}.c \
-             "$SA"/arm/common/{xpm_counter,xil_exception,xil_spinlock}.c "$SA"/arm/cortexr5/{sleep,usleep,xtime_l,xil_cache}.c; do
+             "$SA"/arm/common/{xpm_counter,xil_exception,xil_spinlock}.c "$SA"/arm/cortexr5/{sleep,usleep,xtime_l,xil_cache}.c \
+             "$SA"/arm/cortexr5/platform/CortexR5/xil_mpu_r5.c; do
         arm-none-eabi-gcc $F -c "$c" -o "$O/xil/$(basename "$c" .c).o"
     done
-    for c in "$RT"/{tasks,queue,list,timers}.c "$RT"/portable/GCC/ARM_CR5/{port.c,portZynqUltrascale.c,portASM.S}; do
+    for c in "$RT"/{tasks,queue,list,timers}.c "$RT"/portable/MemMang/heap_4.c \
+             "$RT"/portable/GCC/ARM_CR5/{port.c,portZynqUltrascale.c,portASM.S}; do
         arm-none-eabi-gcc $F -c "$c" -o "$O/rtos/$(basename "$c").o"
+    done
+    # lwIP 2.2.0 (lõi IPv4 + API socket + ethernet) + port Xilinx (sys_arch FreeRTOS, xadapter, GEM)
+    for c in "$LW"/src/core/{init,def,dns,inet_chksum,ip,mem,memp,netif,pbuf,raw,stats,sys,tcp,tcp_in,tcp_out,timeouts,udp}.c \
+             "$LW"/src/core/ipv4/{autoip,dhcp,etharp,icmp,igmp,ip4_frag,ip4,ip4_addr,acd}.c \
+             "$LW"/src/api/{api_lib,api_msg,err,if_api,netbuf,netdb,netifapi,sockets,tcpip}.c "$LW"/src/netif/ethernet.c \
+             "$LX"/sys_arch.c "$LX"/sys_arch_raw.c "$LX"/netif/{xadapter,xpqueue,xemacpsif,xemacpsif_dma,xemacpsif_hw,xemacpsif_physpeed}.c \
+             "$ROOT"/tools/sim/r5/xtopology_g.c; do
+        arm-none-eabi-gcc $F -c "$c" -o "$O/lwip/$(basename "$c" .c).o"
     done
     arm-none-eabi-ar rcs "$B/lib/libxil.a" "$O"/xil/*.o
     arm-none-eabi-ar rcs "$B/lib/libfreertos.a" "$O"/rtos/*.o
-    echo "r5: $B ($(ls "$B/include" | wc -l) headers, libxil.a + libfreertos.a)"
+    arm-none-eabi-ar rcs "$B/lib/liblwip220.a" "$O"/lwip/*.o
+    echo "r5: $B ($(ls "$B/include" | wc -l) headers, libxil.a + libfreertos.a + liblwip220.a)"
 }
 
 fetch_nios() {

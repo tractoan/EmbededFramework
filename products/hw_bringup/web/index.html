@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HW Bring-up</title>
+<!-- Giao diện web của firmware hw_bringup. Nguồn: products/hw_bringup/web/index.html.
+     Nhúng vào firmware bằng: python3 tools/web/build_web.py  (sinh products/hw_bringup/web_assets.cpp).
+     Trang nói MAVLink v1 (dialect tools/mavlink/bringup.xml) qua WebSocket ws://<board>/mavlink;
+     mở file trực tiếp để thử: index.html?ws=ws://127.0.0.1:8080/mavlink -->
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1d2330;--muted:#677084;--line:#dde1e8;--accent:#2f6fde;
+--ok:#1f8a4c;--okbg:#e3f4ea;--bad:#c4352b;--badbg:#fbe7e5;--warn:#a86a00;--warnbg:#fdf1d8;--idle:#8a91a1;--idlebg:#eef0f3;
+--mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1b1f27;--fg:#e4e7ee;--muted:#949cad;--line:#2c323d;--accent:#6d9cf0;
+--ok:#4cc27e;--okbg:#173524;--bad:#f07167;--badbg:#3c1d1b;--warn:#e6b450;--warnbg:#3a2f15;--idle:#8a91a1;--idlebg:#252a33}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;
+background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0 8px 0 0}
+.meta{color:var(--muted);font-size:13px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:12px;padding:12px 16px;max-width:1500px;margin:0 auto}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0}
+section.wide{grid-column:1/-1}
+h2{font-size:14px;margin:0 0 10px;display:flex;align-items:center;gap:8px}
+h2 .sp{flex:1}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:600;font-size:12px}
+td.n,th.n{text-align:right}
+.scroll{overflow-x:auto}
+.b{display:inline-block;min-width:64px;text-align:center;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;
+background:var(--idlebg);color:var(--idle)}
+.b.ok{background:var(--okbg);color:var(--ok)}.b.bad{background:var(--badbg);color:var(--bad)}.b.warn{background:var(--warnbg);color:var(--warn)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px}
+.kv span:nth-child(odd){color:var(--muted)}
+.mono{font-family:var(--mono);font-size:12.5px}
+.bits{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 10px}
+.bit{width:38px;padding:3px 0;text-align:center;border-radius:5px;border:1px solid var(--line);font-size:12px;
+background:var(--idlebg);color:var(--muted);font-variant-numeric:tabular-nums}
+.bit.on{background:var(--okbg);color:var(--ok);border-color:var(--ok);font-weight:600}
+button.bit{cursor:pointer;font:inherit;font-size:12px}
+button.bit:disabled{cursor:not-allowed;opacity:.55}
+button,input,select{font:inherit;color:inherit}
+.btn{padding:4px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+input[type=text],input[type=number]{padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);min-width:0}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
+.row input[type=text]{flex:1 1 180px}
+pre{margin:6px 0 0;padding:8px;border-radius:6px;background:var(--bg);border:1px solid var(--line);height:150px;overflow:auto;
+font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break-all}
+#log{height:220px}
+.sev0,.sev1,.sev2,.sev3{color:var(--bad)}.sev4{color:var(--warn)}.sev5{color:var(--accent)}.sev6,.sev7{color:var(--fg)}
+#conn.ok{background:var(--okbg);color:var(--ok)}#conn.bad{background:var(--badbg);color:var(--bad)}
+#toast{position:fixed;right:16px;bottom:16px;max-width:360px;padding:8px 12px;border-radius:8px;background:var(--fg);color:var(--bg);
+opacity:0;transition:opacity .2s;pointer-events:none}
+#toast.show{opacity:.95}
+.params td input{width:110px}
+.params tr.dirty td{background:var(--warnbg)}
+@media (max-width:420px){section{padding:10px}header{padding:8px 16px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>HW Bring-up</h1>
+  <span id="conn" class="b">đang kết nối</span>
+  <span class="meta" id="hb">—</span>
+  <span class="meta" id="url"></span>
+</header>
+<main>
+  <section class="wide">
+    <h2>Cổng serial<span class="sp"></span><span class="meta" id="sersum"></span></h2>
+    <div class="scroll"><table id="ser"><thead><tr><th>Cổng</th><th>Vai trò</th><th>Kết quả</th>
+      <th class="n">Pass</th><th class="n">Fail</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Ngõ vào / ra số<span class="sp"></span><span id="dostate" class="b">—</span></h2>
+    <div class="meta">DI</div><div class="bits" id="di"></div>
+    <div class="meta">DO (bấm để bật/tắt khi đã arm)</div><div class="bits" id="do"></div>
+    <div class="row">
+      <button class="btn primary" id="arm">Arm</button><button class="btn" id="disarm">Disarm</button>
+      <button class="btn" id="allon">Bật tất cả</button><button class="btn" id="alloff">Tắt tất cả</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>CAN0 loopback<span class="sp"></span><span id="canres" class="b">—</span></h2>
+    <div class="kv" id="can"></div>
+  </section>
+
+  <section>
+    <h2>GNSS<span class="sp"></span><span id="gnssst" class="b">—</span></h2>
+    <div class="kv" id="gnss"></div>
+    <div class="row"><input type="text" id="gcmd" placeholder="Lệnh tới máy thu, vd. $PMTK220,1000*1F" spellcheck="false">
+      <input type="number" id="gbaud" placeholder="baud" min="0" step="1" style="width:96px">
+      <button class="btn primary" id="gsend">Gửi</button></div>
+    <pre id="graw" aria-label="Dữ liệu thô từ máy thu"></pre>
+  </section>
+
+  <section class="wide">
+    <h2>IMU</h2>
+    <div class="scroll"><table id="imu"><thead><tr><th>IMU</th><th>Trạng thái</th><th class="n">Tần số</th><th class="n">Khung</th>
+      <th class="n">Lỗi</th><th>Gyro (rad/s)</th><th>Accel (m/s²)</th><th class="n">Nhiệt độ</th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Tham số<span class="sp"></span><input type="text" id="pfilter" placeholder="lọc" style="width:110px"></h2>
+    <div class="row">
+      <button class="btn" id="pload">Tải</button><button class="btn primary" id="psave">Lưu vào NV</button>
+      <button class="btn" id="preset">Về mặc định</button><span class="meta" id="pcount"></span>
+    </div>
+    <div class="scroll" style="max-height:420px;overflow-y:auto"><table class="params" id="params"><thead><tr><th>Tên</th>
+      <th class="n">Giá trị</th><th></th></tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>Nhật ký<span class="sp"></span><button class="btn" id="clrlog">Xóa</button></h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+<div id="toast" role="status"></div>
+<script>
+'use strict';
+// Bảng dialect: {id: [tên, crc_extra, [[trường, kiểu, độ dài mảng], ...theo thứ tự trên dây]]} – do build_web.py chèn
+const DIALECT = /*@MAVLINK_DIALECT@*/null;
+const $ = id => document.getElementById(id);
+const BY_NAME = {};
+for (const id in DIALECT) BY_NAME[DIALECT[id][0]] = +id;
+const SIZE = {char:1,uint8_t:1,int8_t:1,uint16_t:2,int16_t:2,uint32_t:4,int32_t:4,float:4,uint64_t:8,int64_t:8,double:8};
+
+function x25(bytes, crc) {
+  for (const b of bytes) { let t = (b ^ (crc & 0xff)) & 0xff; t = (t ^ (t << 4)) & 0xff;
+    crc = ((crc >> 8) ^ (t << 8) ^ (t << 3) ^ (t >> 4)) & 0xffff; }
+  return crc;
+}
+function readField(dv, off, type) {
+  switch (type) {
+    case 'uint8_t': case 'char': return dv.getUint8(off);
+    case 'int8_t': return dv.getInt8(off);
+    case 'uint16_t': return dv.getUint16(off, true);
+    case 'int16_t': return dv.getInt16(off, true);
+    case 'uint32_t': return dv.getUint32(off, true);
+    case 'int32_t': return dv.getInt32(off, true);
+    case 'float': return dv.getFloat32(off, true);
+    case 'double': return dv.getFloat64(off, true);
+    case 'uint64_t': return Number(dv.getBigUint64(off, true));
+    case 'int64_t': return Number(dv.getBigInt64(off, true));
+  }
+}
+function writeField(dv, off, type, v) {
+  v = Number(v) || 0;
+  switch (type) {
+    case 'uint8_t': case 'char': dv.setUint8(off, v); break;
+    case 'int8_t': dv.setInt8(off, v); break;
+    case 'uint16_t': dv.setUint16(off, v, true); break;
+    case 'int16_t': dv.setInt16(off, v, true); break;
+    case 'uint32_t': dv.setUint32(off, v >>> 0, true); break;
+    case 'int32_t': dv.setInt32(off, v, true); break;
+    case 'float': dv.setFloat32(off, v, true); break;
+    case 'double': dv.setFloat64(off, v, true); break;
+    case 'uint64_t': dv.setBigUint64(off, BigInt(Math.trunc(v)), true); break;
+    case 'int64_t': dv.setBigInt64(off, BigInt(Math.trunc(v)), true); break;
+  }
+}
+function decode(id, payload) {
+  const def = DIALECT[id]; if (!def) return null;
+  let len = 0; for (const f of def[2]) len += SIZE[f[1]] * (f[2] || 1);
+  const buf = new Uint8Array(len); buf.set(payload.subarray(0, len));
+  const dv = new DataView(buf.buffer); const m = {}; let off = 0;
+  for (const [name, type, n] of def[2]) {
+    if (type === 'char') {
+      let s = ''; for (let i = 0; i < (n || 1); i++) { const c = buf[off + i]; if (!c) break; s += String.fromCharCode(c); }
+      m[name] = s; off += n || 1;
+    } else if (n) {
+      m[name] = []; for (let i = 0; i < n; i++) { m[name].push(readField(dv, off, type)); off += SIZE[type]; }
+    } else { m[name] = readField(dv, off, type); off += SIZE[type]; }
+  }
+  return m;
+}
+let txSeq = 0;
+function encode(name, values) {
+  const id = BY_NAME[name], def = DIALECT[id];
+  let len = 0; for (const f of def[2]) len += SIZE[f[1]] * (f[2] || 1);
+  const frame = new Uint8Array(6 + len + 2), dv = new DataView(frame.buffer, 6, len);
+  frame.set([0xfe, len, txSeq++ & 0xff, 255, 190, id]);
+  let off = 0;
+  for (const [fname, type, n] of def[2]) {
+    const v = values[fname];
+    if (type === 'char') {
+      const s = String(v || ''); for (let i = 0; i < (n || 1); i++) frame[6 + off + i] = i < s.length ? s.charCodeAt(i) & 0xff : 0;
+      off += n || 1;
+    } else if (n) {
+      for (let i = 0; i < n; i++) { writeField(dv, off, type, v ? v[i] : 0); off += SIZE[type]; }
+    } else { writeField(dv, off, type, v); off += SIZE[type]; }
+  }
+  const crc = x25([def[1]], x25(frame.subarray(1, 6 + len), 0xffff));
+  frame[6 + len] = crc & 0xff; frame[7 + len] = crc >> 8;
+  return frame;
+}
+// Bộ tách khung MAVLink v1 trên luồng byte
+const rx = {buf: new Uint8Array(0), bad: 0};
+function feed(data) {
+  const b = new Uint8Array(rx.buf.length + data.length); b.set(rx.buf); b.set(data, rx.buf.length);
+  let i = 0;
+  while (i < b.length) {
+    if (b[i] !== 0xfe) { i++; continue; }
+    if (b.length - i < 8) break;
+    const len = b[i + 1]; if (b.length - i < len + 8) break;
+    const id = b[i + 5], def = DIALECT[id];
+    if (def) {
+      const crc = x25([def[1]], x25(b.subarray(i + 1, i + 6 + len), 0xffff));
+      if ((crc & 0xff) === b[i + 6 + len] && (crc >> 8) === b[i + 7 + len]) {
+        const m = decode(id, b.subarray(i + 6, i + 6 + len));
+        on_message(def[0], m, b[i + 3], b[i + 4]);
+        i += len + 8; continue;
+      }
+      rx.bad++;
+    }
+    i++;
+  }
+  rx.buf = b.slice(i);
+}
+
+// ---------------------------------------------------------------- kết nối
+const qs = new URLSearchParams(location.search);
+const WS_URL = qs.get('ws') || ((location.protocol === 'https:' ? 'wss://' : 'ws://') + (location.host || '127.0.0.1:8080') + '/mavlink');
+$('url').textContent = WS_URL;
+let ws = null, target = {sys: 1, comp: 1}, lastHb = 0, replaced = false;
+function connect() {
+  replaced = false;
+  setConn('đang kết nối', '');
+  try { ws = new WebSocket(WS_URL); } catch (e) { setConn('URL lỗi', 'bad'); return; }
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { setConn('đã kết nối', 'ok'); send('HEARTBEAT', HB); requestParams(); };
+  ws.onmessage = e => feed(new Uint8Array(e.data));
+  ws.onclose = e => {
+    ws = null;
+    if (e.code === 4001) { replaced = true; setConn('trình duyệt khác đã kết nối', 'bad'); toast('Một trình duyệt khác đã nối vào board. Tải lại trang để giành lại.'); return; }
+    setConn('mất kết nối', 'bad'); setTimeout(connect, 2000);
+  };
+}
+function setConn(t, cls) { const c = $('conn'); c.textContent = t; c.className = 'b ' + cls; }
+function send(name, values) {
+  if (!ws || ws.readyState !== 1) { toast('Chưa kết nối'); return false; }
+  ws.send(encode(name, values)); return true;
+}
+const HB = {type: 6, autopilot: 8, base_mode: 0, custom_mode: 0, system_status: 4, mavlink_version: 3};   // MAV_TYPE_GCS
+setInterval(() => { if (ws && ws.readyState === 1) ws.send(encode('HEARTBEAT', HB)); }, 1000);
+function command(cmd, p1 = 0, p2 = 0) {
+  return send('COMMAND_LONG', {target_system: target.sys, target_component: target.comp, command: cmd, confirmation: 0,
+    param1: p1, param2: p2, param3: 0, param4: 0, param5: 0, param6: 0, param7: 0});
+}
+let toastTimer = 0;
+function toast(t) { const e = $('toast'); e.textContent = t; e.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.classList.remove('show'), 3500); }
+
+// ---------------------------------------------------------------- trạng thái
+const S = {imu: {}, params: new Map(), paramCount: 0, dirty: true};
+const ROLE = ['loopback', 'giao diện', 'GNSS', 'tắt'];
+const LOOP = [['—', ''], ['PASS', 'ok'], ['TIMEOUT', 'bad'], ['MISMATCH', 'bad'], ['OPEN-ERR', 'bad']];
+const GNSS = [['đang dò', 'warn'], ['đã nối', 'ok'], ['không có → loopback', '']];
+const CANR = [['—', ''], ['PASS', 'ok'], ['TIMEOUT', 'bad'], ['MISMATCH', 'bad'], ['OPEN-ERR', 'bad'], ['BUS-OFF', 'bad'], ['TX-ERR', 'bad']];
+const CANB = ['error-active', 'warning', 'error-passive', 'BUS-OFF', 'stopped'];
+const DOST = [['đang xuất', 'ok'], ['chưa arm', 'warn'], ['armed, chờ lệnh', 'ok'], ['deadman', 'bad'], ['bị chặn', 'bad'], ['tắt máy', 'bad']];
+const SEV = ['EMERG', 'ALERT', 'CRIT', 'ERROR', 'WARN', 'NOTICE', 'INFO', 'DEBUG'];
+const CMD_RESULT = ['chấp nhận', 'tạm từ chối', 'bị từ chối', 'không hỗ trợ', 'thất bại', 'đang chạy', 'đã hủy'];
+const CMD_NAME = {400: 'Arm/disarm', 245: 'Lưu tham số', 181: 'Relay'};
+
+function on_message(name, m, sys, comp) {
+  switch (name) {
+    case 'HEARTBEAT': if (m.type !== 6) { target = {sys, comp}; lastHb = Date.now(); } break;
+    case 'STATUSTEXT': log(m.severity, m.text); break;
+    case 'PARAM_VALUE':
+      S.params.set(m.param_id, {v: m.param_value, t: m.param_type, i: m.param_index});
+      S.paramCount = m.param_count; S.paramsDirty = true; break;
+    case 'COMMAND_ACK':
+      toast((CMD_NAME[m.command] || 'Lệnh ' + m.command) + ': ' + (CMD_RESULT[m.result] || m.result)); break;
+    case 'SERIAL_CONTROL':
+      if (m.flags & 1) { const s = String.fromCharCode(...m.data.slice(0, m.count)); appendRaw(s); } break;
+    case 'IMU_DATA': S.imu[m.imu_id] = m; break;
+    default: S[name] = m;
+  }
+  S.dirty = true;
+}
+function appendRaw(s) {
+  const p = $('graw'), stick = p.scrollTop + p.clientHeight >= p.scrollHeight - 4;
+  p.textContent = (p.textContent + s).slice(-6000); if (stick) p.scrollTop = p.scrollHeight;
+}
+function log(sev, text) {
+  const p = $('log'), line = document.createElement('div');
+  line.className = 'sev' + sev; line.textContent = new Date().toLocaleTimeString() + ' [' + (SEV[sev] || sev) + '] ' + text;
+  const stick = p.scrollTop + p.clientHeight >= p.scrollHeight - 4;
+  p.appendChild(line); while (p.childNodes.length > 300) p.removeChild(p.firstChild);
+  if (stick) p.scrollTop = p.scrollHeight;
+}
+function badge(el, [text, cls]) { el.textContent = text; el.className = 'b ' + (cls || ''); }
+function kv(el, pairs) { el.innerHTML = ''; for (const [k, v] of pairs) { const a = document.createElement('span'), b = document.createElement('span'); a.textContent = k; b.textContent = v; el.append(a, b); } }
+function rows(tbody, data) {
+  while (tbody.rows.length > data.length) tbody.deleteRow(-1);
+  data.forEach((cells, r) => {
+    const tr = tbody.rows[r] || tbody.insertRow();
+    while (tr.cells.length < cells.length) tr.insertCell();
+    cells.forEach((c, i) => {
+      const td = tr.cells[i]; td.className = c.cls || '';
+      if (c.badge) { if (!td.firstChild || td.firstChild.nodeType !== 1) { td.textContent = ''; td.appendChild(document.createElement('span')); } badge(td.firstChild, c.badge); }
+      else td.textContent = c.t;
+    });
+  });
+}
+const fmt = (v, d) => (v >= 0 ? '+' : '') + v.toFixed(d);
+
+function render() {
+  const hbAge = Date.now() - lastHb;
+  $('hb').textContent = lastHb ? (hbAge < 3000 ? 'board sys ' + target.sys + ', heartbeat OK' : 'không có heartbeat ' + Math.round(hbAge / 1000) + ' s') : 'chưa có heartbeat';
+  if (!S.dirty) return; S.dirty = false;
+  const B = S.BRINGUP_STATUS, L = S.SERIAL_LOOPBACK_STATUS;
+  if (L) {
+    const data = [];
+    let pass = 0, tested = 0;
+    for (let i = 0; i < L.port_count; i++) {
+      const role = L.role[i], loop = role === 0;
+      if (loop) { tested++; if (L.result[i] === 1) pass++; }
+      data.push([{t: i}, {t: ROLE[role] || role}, loop ? {badge: LOOP[L.result[i]] || ['?', '']} : {t: ''},
+        {t: L.pass_count[i], cls: 'n'}, {t: L.fail_count[i], cls: 'n'}]);
+    }
+    rows($('ser').tBodies[0], data);
+    $('sersum').textContent = pass + '/' + tested + ' cổng loopback PASS';
+  }
+  const IO = S.IO_STATUS;
+  if (IO) {
+    bits($('di'), IO.input_count, IO.input_mask, false);
+    bits($('do'), IO.output_count, IO.output_mask, true, IO.output_state === 1 || IO.output_state === 5);
+    badge($('dostate'), DOST[IO.output_state] || ['?', '']);
+  }
+  const C = S.CAN_LOOPBACK_STATUS;
+  if (C) {
+    if (!(C.flags & 2)) { badge($('canres'), ['không có', '']); kv($('can'), [['Bộ điều khiển', 'board không có CAN0']]); }
+    else {
+      badge($('canres'), C.flags & 1 ? (CANR[C.result] || ['?', '']) : ['tắt', '']);
+      kv($('can'), [['Pass / fail', C.pass_count + ' / ' + C.fail_count], ['Tốc độ', C.bitrate + ' bit/s'],
+        ['ID gửi / nhận cuối', '0x' + C.tx_id.toString(16).toUpperCase() + ' / 0x' + C.last_rx_id.toString(16).toUpperCase()],
+        ['Khung gửi / nhận / lạ', C.tx_frames + ' / ' + C.rx_frames + ' / ' + C.foreign_frames], ['Độ trễ', C.latency_ms + ' ms'],
+        ['Bus', (CANB[C.bus_state] || C.bus_state) + ', TEC ' + C.tx_error_count + ', REC ' + C.rx_error_count]]);
+    }
+  }
+  if (B) {
+    badge($('gnssst'), GNSS[B.gnss_state] || ['?', '']);
+    const F = S.GNSS_FIX, pairs = [['Cổng', B.gnss_port + ' (' + B.gnss_baudrate + ' baud)'], ['Byte nhận / gửi', B.gnss_rx_bytes + ' / ' + B.gnss_tx_bytes],
+      ['Thời gian chạy', (B.time_boot_ms / 1000).toFixed(0) + ' s']];
+    if (F) {
+      const t = F.time_utc_ms, p2 = n => String(n).padStart(2, '0');
+      pairs.push(['Giờ UTC', (F.flags & 2 ? F.year + '-' + p2(F.month) + '-' + p2(F.day) + ' ' : '') +
+        (F.flags & 1 ? p2(Math.floor(t / 3600000)) + ':' + p2(Math.floor(t / 60000) % 60) + ':' + p2(Math.floor(t / 1000) % 60) : '?')]);
+      pairs.push(['Vị trí', F.flags & 4 ? (F.lat / 1e7).toFixed(7) + ', ' + (F.lon / 1e7).toFixed(7) + (F.flags & 8 ? ', ' + (F.alt / 1000).toFixed(1) + ' m' : '') : 'chưa có fix']);
+      pairs.push(['Chất lượng', 'q=' + F.fix_quality + ', ' + F.satellites + ' vệ tinh, HDOP ' + (F.hdop !== 0xffff ? (F.hdop / 100).toFixed(2) : '?')]);
+    }
+    kv($('gnss'), pairs);
+  }
+  const ids = Object.keys(S.imu).sort();
+  if (ids.length) rows($('imu').tBodies[0], ids.map(k => {
+    const d = S.imu[k], fl = d.flags;
+    return [{t: 'IMU' + k + ' (loại ' + d.imu_type + ')'}, {badge: fl & 1 ? ['OK', 'ok'] : fl & 4 ? ['mở lỗi', 'bad'] : ['không có dữ liệu', 'warn']},
+      {t: d.rate_hz + ' Hz', cls: 'n'}, {t: d.frame_count, cls: 'n'}, {t: d.error_count, cls: 'n'},
+      {t: d.gyro.map(v => fmt(v, 4)).join('  '), cls: 'mono'}, {t: d.accel.map(v => fmt(v, 3)).join('  '), cls: 'mono'},
+      {t: isFinite(d.temperature) ? d.temperature.toFixed(1) + ' °C' : '—', cls: 'n'}];
+  }));
+  if (S.paramsDirty) renderParams();
+}
+function bits(el, n, mask, clickable, disabled) {
+  if (el.children.length !== n) {
+    el.innerHTML = '';
+    for (let i = 0; i < n; i++) {
+      const b = document.createElement(clickable ? 'button' : 'span'); b.className = 'bit'; b.textContent = i;
+      if (clickable) { b.type = 'button'; b.onclick = () => setOutput(1 << i, b.classList.contains('on') ? 0 : 1 << i); b.title = 'DO ' + i; }
+      else b.title = 'DI ' + i;
+      el.appendChild(b);
+    }
+  }
+  for (let i = 0; i < n; i++) { el.children[i].classList.toggle('on', !!(mask & (1 << i))); if (clickable) el.children[i].disabled = !!disabled; }
+}
+function setOutput(mask, value) {
+  send('OUTPUT_SET', {mask: mask >>> 0, value: value >>> 0, target_system: target.sys, target_component: target.comp});
+}
+function allMask() { const n = S.IO_STATUS ? S.IO_STATUS.output_count : 0; return n >= 32 ? 0xffffffff : (1 << n) - 1; }
+
+// ---------------------------------------------------------------- tham số
+function requestParams() { S.params.clear(); S.paramsDirty = true; send('PARAM_REQUEST_LIST', {target_system: target.sys, target_component: target.comp}); }
+function renderParams() {
+  S.paramsDirty = false;
+  const f = $('pfilter').value.trim().toLowerCase(), tb = $('params').tBodies[0];
+  const list = [...S.params.entries()].filter(([k]) => !f || k.toLowerCase().includes(f)).sort((a, b) => a[0].localeCompare(b[0]));
+  $('pcount').textContent = S.params.size + (S.paramCount ? '/' + S.paramCount : '') + ' tham số';
+  const keep = new Set(list.map(e => e[0]));
+  for (const tr of [...tb.rows]) if (!keep.has(tr.dataset.id)) tr.remove();
+  list.forEach(([id, p], idx) => {
+    let tr = [...tb.rows].find(r => r.dataset.id === id);
+    if (!tr) {
+      tr = document.createElement('tr'); tr.dataset.id = id;
+      const a = tr.insertCell(), b = tr.insertCell(), c = tr.insertCell();
+      a.textContent = id; a.className = 'mono'; b.className = 'n';
+      const inp = document.createElement('input'); inp.type = 'number'; inp.step = 'any'; b.appendChild(inp);
+      inp.oninput = () => tr.classList.add('dirty');
+      inp.onkeydown = e => { if (e.key === 'Enter') setParam(id, inp); if (e.key === 'Escape') { tr.classList.remove('dirty'); inp.value = fmtParam(S.params.get(id)); } };
+      const btn = document.createElement('button'); btn.className = 'btn'; btn.textContent = 'Đặt'; btn.onclick = () => setParam(id, inp); c.appendChild(btn);
+    }
+    if (tb.rows[idx] !== tr) tb.insertBefore(tr, tb.rows[idx] || null);
+    const inp = tr.cells[1].firstChild;
+    if (!tr.classList.contains('dirty') && document.activeElement !== inp) inp.value = fmtParam(p);
+  });
+}
+function fmtParam(p) { return p.t === 9 || p.t === 10 ? +p.v.toPrecision(7) : Math.round(p.v); }   // REAL32/REAL64: số thực
+function setParam(id, inp) {
+  const p = S.params.get(id), v = Number(inp.value);
+  if (!p || inp.value === '' || !isFinite(v)) { toast('Giá trị không hợp lệ'); return; }
+  if (send('PARAM_SET', {target_system: target.sys, target_component: target.comp, param_id: id, param_value: v, param_type: p.t})) {
+    inp.closest('tr').classList.remove('dirty'); inp.blur();
+  }
+}
+
+// ---------------------------------------------------------------- GNSS
+function gnssSend() {
+  const text = $('gcmd').value, baud = parseInt($('gbaud').value, 10) || 0;
+  if (!text && !baud) return;
+  const data = text ? Array.from(text + '\r\n', c => c.charCodeAt(0) & 0xff) : [];
+  for (let k = 0; k < Math.max(data.length, 1); k += 70) {
+    const chunk = data.slice(k, k + 70);
+    if (!send('SERIAL_CONTROL', {device: 2, flags: 2 | 4, timeout: 0, baudrate: k === 0 ? baud : 0, count: chunk.length, data: chunk,
+      target_system: target.sys, target_component: target.comp})) return;   // SERIAL_CONTROL_DEV_GPS1 = 2; REPLY|EXCLUSIVE
+  }
+  if (text) appendRaw('> ' + text + '\n');
+}
+
+$('arm').onclick = () => command(400, 1);
+$('disarm').onclick = () => command(400, 0);
+$('allon').onclick = () => setOutput(allMask(), allMask());
+$('alloff').onclick = () => setOutput(allMask(), 0);
+$('pload').onclick = requestParams;
+$('psave').onclick = () => command(245, 1);
+$('preset').onclick = () => { if (confirm('Đưa mọi tham số về mặc định (RAM)? Bấm "Lưu vào NV" để ghi lại.')) { command(245, 2); setTimeout(requestParams, 300); } };
+$('pfilter').oninput = renderParams;
+$('gsend').onclick = gnssSend;
+$('gcmd').onkeydown = e => { if (e.key === 'Enter') gnssSend(); };
+$('clrlog').onclick = () => { $('log').textContent = ''; };
+setInterval(render, 250);
+connect();
+</script>
+</body>
+</html>

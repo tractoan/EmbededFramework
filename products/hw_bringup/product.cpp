@@ -30,6 +30,8 @@
 
 #if EP_HAS_NET
 #include "comm/net_streams.hpp"
+#include "comm/web_stream.hpp"
+#include "web_assets.hpp"
 #endif
 
 namespace product {
@@ -210,19 +212,42 @@ core::Status setup_modules(app::ModuleManager& modules, hal::ICan* can0) {
 
 #if EP_HAS_NET
 // Kênh MAVLink thứ hai qua UDP: phần mềm giao diện kết nối qua mạng (QGroundControl: UDP link tới
-// <ip>:kGcsUdpPort). Mỗi kênh một instance giao thức; telemetry được gửi trên cả hai kênh.
+// <ip>:kGcsUdpPort). Mỗi kênh một instance giao thức; telemetry được gửi trên mọi kênh.
+// Giao diện web: http://<ip>:kWebPort/ (trang nhúng trong firmware, web_assets.cpp) + WebSocket /mavlink chở
+// MAVLink v1 như cổng serial -> trình duyệt dùng đúng các bản tin của dialect bring-up.
 core::Status setup_network_link(app::ProductSetup& s) {
-    if (hw::kGcsUdpPort == 0) return core::Status::Ok;
-    static comm::UdpStream udp;
-    const core::Status st = udp.open(hw::kGcsUdpPort);
-    if (!core::is_ok(st)) {
-        LOGW(kTag, "UDP %u unavailable (%s): GUI over network disabled", static_cast<unsigned>(hw::kGcsUdpPort),
-             core::to_string(st));
-        return core::Status::Ok;   // không chặn bring-up: cổng serial vẫn dùng được
+    if (hw::kGcsUdpPort != 0) {
+        static comm::UdpStream udp;
+        const core::Status st = udp.open(hw::kGcsUdpPort);
+        if (core::is_ok(st)) {
+            static mavlink::MavlinkV1Protocol udp_mavlink(mavlink_map());
+            LOGI(kTag, "GUI link also on UDP port %u", static_cast<unsigned>(hw::kGcsUdpPort));
+            const core::Status ast =
+                s.links.add_channel("gcs_udp", &udp, {&udp_mavlink}, comm::proto::kMavlink, kGcsLinkPriority, 4096);
+            if (!core::is_ok(ast)) return ast;
+        } else {   // không chặn bring-up: cổng serial vẫn dùng được
+            LOGW(kTag, "UDP %u unavailable (%s): GUI over UDP disabled", static_cast<unsigned>(hw::kGcsUdpPort),
+                 core::to_string(st));
+        }
     }
-    static mavlink::MavlinkV1Protocol udp_mavlink(mavlink_map());
-    LOGI(kTag, "GUI link also on UDP port %u", static_cast<unsigned>(hw::kGcsUdpPort));
-    return s.links.add_channel("gcs_udp", &udp, {&udp_mavlink}, comm::proto::kMavlink, kGcsLinkPriority, 4096);
+    if (hw::kWebPort != 0) {
+        static comm::WebServerStream web;
+        comm::WebServerStream::Config wc;
+        wc.port        = hw::kWebPort;
+        wc.ws_path     = "/mavlink";
+        wc.assets      = bringup_web::kAssets;
+        wc.asset_count = bringup_web::kAssetCount;
+        const core::Status st = web.open(wc);
+        if (!core::is_ok(st)) {
+            LOGW(kTag, "web port %u unavailable (%s): web GUI disabled", static_cast<unsigned>(hw::kWebPort),
+                 core::to_string(st));
+            return core::Status::Ok;
+        }
+        static mavlink::MavlinkV1Protocol web_mavlink(mavlink_map());
+        LOGI(kTag, "web GUI on http port %u", static_cast<unsigned>(hw::kWebPort));
+        return s.links.add_channel("web", &web, {&web_mavlink}, comm::proto::kMavlink, kGcsLinkPriority, 6144);
+    }
+    return core::Status::Ok;
 }
 #else
 core::Status setup_network_link(app::ProductSetup&) { return core::Status::Ok; }

@@ -60,4 +60,7 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME mavlink_dialect_check
            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/mavlink/mavlink_dialect.py --check)
+  # Trang web nhúng (products/hw_bringup/web_assets.cpp) khớp web/index.html + dialect hiện tại
+  add_test(NAME web_assets_check
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/web/build_web.py --check)
 endif()

@@ -17,10 +17,11 @@
 #   a53             Zynq UltraScale+ APU (aarch64 Linux) – cần aarch64-linux-gnu-g++ + qemu-aarch64
 #   r5              Zynq UltraScale+ RPU FreeRTOS – cần arm-none-eabi-gcc + $DEPS/r5bsp (fetch_deps.sh): link đủ
 #   r5-bringup      như r5, sản phẩm hw_bringup với tài nguyên bring-up (mux UART0, AXI UART Lite, EMIO, core IMU)
+#   r5-net          như r5-bringup + Ethernet PS (XEmacPs) + lwIP: giao diện web + MAVLink UDP (EP_ZYNQMP_R5_NET)
 #   nios-opencores nios-avalon
 #                   Nios II + uC/OS-II: biên dịch với header BSP thật bằng g++ host (không có nios2-elf-gcc)
 #   nios-run        chạy firmware nios2_ucos2 trên host (uC/OS-II giả lập + HAL giả): lưu tham số, khởi động lại
-# Nhóm: quick = host asan tsan;  sim = các sim-*;  ci = mọi job không cần BSP;  all = ci + r5 + r5-bringup + nios-*
+# Nhóm: quick = host asan tsan;  sim = các sim-*;  ci = mọi job không cần BSP;  all = ci + r5* + nios-*
 #
 # Biến môi trường: BUILD_ROOT (mặc định build-ci), DEPS (mặc định .deps – thư mục của fetch_deps.sh),
 #   JOBS (số luồng build), STRICT=1: thiếu công cụ = FAIL thay vì SKIP.
@@ -190,9 +191,13 @@ r5_variant() {   # r5_variant <job> <cmake args...>
 job_r5() { r5_variant r5; }
 # hw_bringup trên R5: cổng loopback = PS UART0 + core mux (AXI), GUI = AXI UART Lite #1 cổng 4 (tự chọn), GNSS = AXI UART Lite #2 cổng 1, DI/DO = EMIO, 2 IMU = core
 # giải mã HDLC (AXI-Lite + ngắt). Địa chỉ IP trong PL là giá trị minh họa (xparameters giả lập: tools/sim/r5).
-job_r5-bringup() {
-    r5_variant r5-bringup -DEP_PRODUCT=hw_bringup \
-        "-DEP_XILINX_DEFINES=EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_XBAR_BASE=0x80020000u;EP_ZYNQMP_R5_IMU0_BASE=0x80030000u;EP_ZYNQMP_R5_IMU0_IRQ=121u;EP_ZYNQMP_R5_IMU1_BASE=0x80040000u;EP_ZYNQMP_R5_IMU1_IRQ=122u"
+R5_BRINGUP_DEFINES="EP_ZYNQMP_R5_BRINGUP=1;EP_ZYNQMP_R5_UART_XBAR_BASE=0x80020000u;EP_ZYNQMP_R5_IMU0_BASE=0x80030000u;EP_ZYNQMP_R5_IMU0_IRQ=121u;EP_ZYNQMP_R5_IMU1_BASE=0x80040000u;EP_ZYNQMP_R5_IMU1_IRQ=122u"
+job_r5-bringup() { r5_variant r5-bringup -DEP_PRODUCT=hw_bringup "-DEP_XILINX_DEFINES=$R5_BRINGUP_DEFINES"; }
+# + Ethernet PS: GEM3 (xparameters giả lập), IP tĩnh, liblwip220.a của BSP giả lập (fetch_deps.sh)
+job_r5-net() {
+    [ -f "$DEPS/r5bsp/lib/liblwip220.a" ] || { result r5-net SKIP "no liblwip220.a in $DEPS/r5bsp (run tools/ci/fetch_deps.sh $DEPS r5)"; return; }
+    r5_variant r5-net -DEP_PRODUCT=hw_bringup -DEP_ZYNQMP_R5_NET=ON \
+        "-DEP_XILINX_DEFINES=$R5_BRINGUP_DEFINES;EP_ZYNQMP_R5_IP=\"192.168.1.10\""
 }
 
 nios_variant() {   # nios_variant <job> <defines> <include flags>
@@ -265,7 +270,7 @@ expand() {
             quick) echo host asan tsan ;;
             sim) echo sim-freertos sim-freertos-100 sim-freertos-smp sim-ucos2 sim-ucos2-100 sim-ucos2-pip sim-ucos3 sim-ucos3-250 ;;
             ci) echo $CI_JOBS ;;
-            all) echo $CI_JOBS r5 r5-bringup nios-opencores nios-avalon nios-run ;;
+            all) echo $CI_JOBS r5 r5-bringup r5-net nios-opencores nios-avalon nios-run ;;
             *) echo "$a" ;;
         esac
     done

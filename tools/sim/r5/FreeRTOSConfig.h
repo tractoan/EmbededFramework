@@ -8,7 +8,7 @@
 #define configTICK_RATE_HZ 1000
 #define configMAX_PRIORITIES 16
 #define configMINIMAL_STACK_SIZE 200
-#define configTOTAL_HEAP_SIZE 4096
+#define configTOTAL_HEAP_SIZE (64 * 1024)   /* chỉ lwIP (EP_ZYNQMP_R5_NET) dùng: thread, semaphore, mbox */
 #define configMAX_TASK_NAME_LEN 10
 #define configUSE_16_BIT_TICKS 0
 #define configIDLE_SHOULD_YIELD 1
@@ -19,7 +19,7 @@
 #define configCHECK_FOR_STACK_OVERFLOW 2
 #define configUSE_MALLOC_FAILED_HOOK 1
 #define configSUPPORT_STATIC_ALLOCATION 1
-#define configSUPPORT_DYNAMIC_ALLOCATION 0   /* framework chỉ cấp phát tĩnh – không cần heap_x.c */
+#define configSUPPORT_DYNAMIC_ALLOCATION 1   /* framework chỉ cấp phát tĩnh; lwIP (sys_arch) cần heap_4 */
 #define configUSE_TIMERS 1
 #define configTIMER_TASK_PRIORITY (configMAX_PRIORITIES - 1)
 #define configTIMER_QUEUE_LENGTH 10

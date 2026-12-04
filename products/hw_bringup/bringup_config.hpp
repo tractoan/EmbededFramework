@@ -33,6 +33,12 @@ inline constexpr std::uint32_t kGcsBaudrate      = 115200;
 // Kênh MAVLink thứ hai qua UDP (chỉ khi target có mạng): firmware nghe cổng này, trả lời địa chỉ gửi
 // gần nhất (phần mềm giao diện gửi HEARTBEAT trước). 0 = tắt.
 inline constexpr std::uint16_t kGcsUdpPort       = 14560;
+// Giao diện web (target có mạng): http://<ip>:kWebPort/ ; 0 = tắt. CMake: -DEP_BRINGUP_WEB_PORT=... (mặc định 80 trên
+// MCU, 8080 trên Linux/mô phỏng vì cổng < 1024 cần quyền root).
+#ifndef EP_BRINGUP_WEB_PORT
+#define EP_BRINGUP_WEB_PORT 80
+#endif
+inline constexpr std::uint16_t kWebPort = EP_BRINGUP_WEB_PORT;
 inline constexpr std::uint32_t kLoopbackBaudrate = 115200;
 // Loopback nối chéo từng cặp (vd. RS485 2 dây không tự nghe được chính nó): kLoopbackPeer[a] = b
 // và kLoopbackPeer[b] = a. -1 = giắc loopback TX->RX trên chính cổng (RS232, RS422/RS485 4 dây).

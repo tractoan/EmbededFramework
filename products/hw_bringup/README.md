@@ -222,6 +222,23 @@ server `<ip-bo-mạch>:14560`. Telemetry được gửi trên mọi kênh MAVLin
 tools/mavlink/bringup_gcs.py --udp 127.0.0.1:14560 monitor
 ```
 
+### Giao diện web
+
+Firmware tự phục vụ một trang web (HTTP + WebSocket trên cùng cổng TCP, kênh `web` của `LinkManager`): mở
+`http://<ip-bo-mạch>/` (mô phỏng và `linux_cpu`: `http://127.0.0.1:8080/`, cổng đổi bằng `-DEP_BRINGUP_WEB_PORT=<n>`).
+Trang nói MAVLink v1 qua WebSocket `/mavlink` (khung nhị phân) và gồm: bảng cổng serial, DI/DO (bấm để bật/tắt DO, arm/disarm,
+tất cả bật/tắt), CAN0, GNSS (fix, gửi lệnh `SERIAL_CONTROL`, đổi baud, terminal thô), IMU, tham số (đọc/ghi/lưu/mặc định) và log
+`STATUSTEXT`. Một trình duyệt mỗi lúc: tab mới thay tab cũ (tab cũ nhận mã đóng 4001 và không tự kết nối lại).
+Trang tĩnh ở chế độ thử: mở `products/hw_bringup/web/index.html?ws=ws://<ip>:<cổng>/mavlink` sau khi chèn dialect
+(`python3 tools/web/build_web.py --html /tmp/bringup.html`).
+
+Sửa `web/index.html` hoặc `tools/mavlink/bringup.xml` thì sinh lại tài nguyên nhúng (gzip, ~10 KB) và commit `web_assets.cpp`;
+ctest `web_assets_check` báo lỗi nếu quên:
+
+```bash
+python3 tools/web/build_web.py
+```
+
 Kịch bản mô phỏng: `EP_SIM_SERIAL1=loop` (không có máy thu → loopback PASS sau 5 s), `EP_SIM_SERIAL1=gnss:7000`
 (máy thu bật muộn), `EP_SIM_SERIAL5=broken`, `EP_SIM_SERIAL7=silent`, `EP_SIM_DI_STUCK=8` (DI3 kẹt), `EP_SIM_IMU_OFF=2` (mất IMU1).
 Chi tiết ở đầu `platform/hal/ports/linux_sim/sim_bringup.hpp`.
@@ -291,7 +308,18 @@ IRQ_F2P[0..7] = 121..128). BSP phải có driver `uartlite` (Vitis tự thêm kh
 `EP_ZYNQMP_R5_UARTLITE2_PORT` / `EP_ZYNQMP_R5_UARTLITE2` (GNSS, -1 = không có),
 `EP_ZYNQMP_R5_SERIAL_UART`, `EP_ZYNQMP_R5_SERIAL_COUNT`, `EP_ZYNQMP_R5_DI_EMIO` / `_DI_COUNT`, `EP_ZYNQMP_R5_DO_EMIO` /
 `_DO_COUNT`, `EP_ZYNQMP_R5_EMIO_PIN0`, `EP_ZYNQMP_R5_LED_ALARM`. Sản phẩm yêu cầu 20 DI / 20 DO: board có 15 / 19 thì
-dùng đúng số đó (log cảnh báo lúc khởi động). Không có UDP (R5 chưa có port mạng). Job CI: `tools/ci/verify.sh r5-bringup`.
+dùng đúng số đó (log cảnh báo lúc khởi động). Job CI: `tools/ci/verify.sh r5-bringup`.
+
+**Ethernet PS (giao diện web + UDP 14560)** – tùy chọn `-DEP_ZYNQMP_R5_NET=ON` (job CI `r5-net`):
+
+- BSP: thêm thư viện **lwip220** (hoặc lwip213), `api_mode = SOCKET_API`, driver `emacps`; FreeRTOS
+  `configSUPPORT_DYNAMIC_ALLOCATION = 1` + heap đủ cho các thread của lwIP (tcpip, nhận gói; ~32–64 KB). Pool gói/PCB của lwIP
+  do cấu hình lwip của BSP quyết định (`mem_size`, `memp_n_pbuf`, `pbuf_pool_size`…), không thuộc framework.
+- Macro (`EP_XILINX_DEFINES`): `EP_ZYNQMP_R5_EMAC_BASE` (mặc định `XPAR_XEMACPS_0_BASEADDR`; ZCU102/ZCU106: GEM3 = `0xFF0E0000`),
+  `EP_ZYNQMP_R5_IP` / `_NETMASK` / `_GATEWAY` (chuỗi, mặc định `192.168.1.10` / `255.255.255.0` / `192.168.1.1` – trong
+  `EP_XILINX_DEFINES` viết `EP_ZYNQMP_R5_IP=\"10.0.0.5\"`), `EP_ZYNQMP_R5_MAC` (6 byte, **mỗi board một MAC**),
+  `EP_ZYNQMP_R5_DHCP=1` (cần `lwip_dhcp` trong BSP; hết `EP_ZYNQMP_R5_DHCP_TIMEOUT_MS` thì dùng IP tĩnh).
+- Console in `net: static 192.168.1.10 ...` khi link lên; sau đó mở `http://192.168.1.10/`.
 
 ## Cấu hình phần cứng
 

@@ -14,6 +14,7 @@ extern "C" {
 #include "osal/thread.hpp"
 #include "osal/time.hpp"
 #include "target/target.hpp"
+#include "target_net.hpp"
 
 namespace target {
 
@@ -37,6 +38,9 @@ AppMain g_app_main = nullptr;
 void init_task(void*) {
     hal::set_wait_function(&rtos_wait_ms);
     hal::set_irq_connect_function(&rtos_connect_irq);   // trước app_main: driver nối ngắt lúc open()
+#if EP_ZYNQMP_R5_NET
+    net_start();   // lwIP sẵn sàng trước app_main (sản phẩm mở socket lúc setup); link Ethernet lên ở thread "net"
+#endif
     if (g_app_main() != 0) hal::board().reset();
     for (;;) osal::sleep_ms(1000);
 }

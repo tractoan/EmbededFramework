@@ -130,6 +130,7 @@
 | MAV-10 | Phát hiện mất kết nối GUI. | không thấy heartbeat GUI 3 s | Đã làm |
 | MAV-12 | Gửi lên: kết quả kiểm tra CAN. | `CAN_LOOPBACK_STATUS` (186) mỗi `can.report_ms` = 500 ms | Đã làm |
 | MAV-12 | GUI kết nối được qua mạng (UDP) ngoài cổng serial, khi CPU có Ethernet. | UDP 14560, trả lời địa chỉ gửi gần nhất | Đã làm |
+| MAV-13 | Giao diện web: firmware phục vụ trang `http://<ip>/` (giám sát serial/DI/DO/IMU/CAN/GNSS, điều khiển DO + arm, tham số, lệnh GNSS); trình duyệt nói MAVLink v1 qua WebSocket `/mavlink`. Một trình duyệt mỗi lúc (tab mới thay tab cũ). | cổng 80 (mô phỏng / Linux: 8080, `EP_BRINGUP_WEB_PORT`); Zynq R5 qua Ethernet PS (`-DEP_ZYNQMP_R5_NET=ON`) | Đã làm |
 | MAV-11 | _(vd. GUI cần lệnh bắt đầu/dừng kiểm tra, reset bộ đếm, xuất báo cáo PASS/FAIL tổng?)_ | | Chờ |
 
 ---
@@ -193,6 +194,7 @@
 | 2026-12-01 | | SER-10: trên Zynq R5, máy thu GNSS có UART riêng (AXI UART Lite #2, cổng 1) – không qua mux, nhận liên tục song song với loopback; chỉ các cổng loopback chung PS UART0 + mux. |
 | 2026-12-01 | | SER-10: core mux là ma trận hai chiều (16 core UART ↔ 20 cổng; thanh ghi A_RX[core], B_TX[cổng]); firmware nối GNSS ↔ UART Lite #2, GUI ↔ UART Lite #1 lúc khởi động và UART0 ↔ cổng loopback khi thử. Macro `EP_ZYNQMP_R5_UART_MUX_ADDR` đổi thành `EP_ZYNQMP_R5_UART_XBAR_BASE`. |
 | 2026-12-02 | | CAN-01…06, MAV-12: kiểm tra PS CAN0 qua thiết bị CAN loopback ngoài (78 850 bit/s), bản tin `CAN_LOOPBACK_STATUS` (186); Zynq R5 (`XCanPs`), Linux (SocketCAN), mô phỏng. Sửa mã trùng: arm/disarm output là MAV-11 (trước đây ghi nhầm MAV-10). |
+| 2026-12-04 | | MAV-13: giao diện web (HTTP + WebSocket trên cùng cổng TCP, trang nhúng gzip trong firmware); Zynq R5 có Ethernet PS (XEmacPs + lwIP của BSP) khi build với `-DEP_ZYNQMP_R5_NET=ON` – kèm GUI qua UDP 14560. +1 kênh `web` (thread link), stack pool 64 KB. |
 | | | |
 
 ---

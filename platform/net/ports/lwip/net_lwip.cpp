@@ -9,7 +9,6 @@ extern "C" {
 #include "lwip/sockets.h"
 }
 
-#include <cerrno>
 #include <cstring>
 
 #include "net/net.hpp"
@@ -29,6 +28,10 @@ sockaddr_in to_sockaddr(const Endpoint& e) {
 }
 
 Endpoint from_sockaddr(const sockaddr_in& a) { return Endpoint{lwip_ntohl(a.sin_addr.s_addr), lwip_ntohs(a.sin_port)}; }
+
+// KHÔNG đọc `errno`: tùy BSP (LWIP_PROVIDE_ERRNO) lwIP ghi biến errno riêng của nó hoặc errno của newlib, mã C++
+// có thể đọc nhầm biến kia. Port chỉ dựa vào select() (sẵn sàng / timeout) và giá trị trả về; lwIP không có tín
+// hiệu (không EINTR), socket để chế độ chặn nên send/recv sau select không trả EAGAIN.
 
 // 1 = sẵn sàng, 0 = timeout, -1 = lỗi
 int wait_fd(int fd, bool for_write, std::uint32_t timeout_ms) {
@@ -82,7 +85,7 @@ core::Status TcpConnection::connect(const Endpoint& remote, std::uint32_t timeou
     lwip_fcntl(h_.fd, F_SETFL, flags | O_NONBLOCK);
     const sockaddr_in a = to_sockaddr(remote);
     int r               = lwip_connect(h_.fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a));
-    if (r != 0 && errno == EINPROGRESS) {
+    if (r != 0) {   // EINPROGRESS (hoặc lỗi ngay): chờ ghi được rồi hỏi kết quả
         if (wait_fd(h_.fd, true, timeout_ms) <= 0) {
             close();
             return core::Status::Timeout;
@@ -90,7 +93,9 @@ core::Status TcpConnection::connect(const Endpoint& remote, std::uint32_t timeou
         int err       = 0;
         socklen_t len = sizeof(err);
         lwip_getsockopt(h_.fd, SOL_SOCKET, SO_ERROR, &err, &len);
-        r = err == 0 ? 0 : -1;
+        sockaddr_in peer{};
+        socklen_t plen = sizeof(peer);
+        r = (err == 0 && lwip_getpeername(h_.fd, reinterpret_cast<sockaddr*>(&peer), &plen) == 0) ? 0 : -1;
     }
     if (r != 0) {
         close();
@@ -110,7 +115,6 @@ std::size_t TcpConnection::send(const std::uint8_t* data, std::size_t len, std::
         const std::uint64_t now = osal::now_ms();
         if (now > until || wait_fd(h_.fd, true, static_cast<std::uint32_t>(until - now)) <= 0) break;
         const ssize_t n = lwip_send(h_.fd, data + sent, len - sent, 0);
-        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) break;
         sent += static_cast<std::size_t>(n);
     }
@@ -125,7 +129,7 @@ core::Status TcpConnection::receive(std::uint8_t* buf, std::size_t cap, std::siz
     if (w < 0) return core::Status::Error;
     const ssize_t n = lwip_recv(h_.fd, buf, cap, 0);
     if (n == 0) return core::Status::Closed;
-    if (n < 0) return (errno == EINTR || errno == EAGAIN) ? core::Status::Timeout : core::Status::Closed;
+    if (n < 0) return core::Status::Closed;
     got = static_cast<std::size_t>(n);
     return core::Status::Ok;
 }
@@ -203,7 +207,7 @@ core::Status UdpSocket::receive_from(std::uint8_t* buf, std::size_t cap, std::si
     sockaddr_in a{};
     socklen_t n     = sizeof(a);
     const ssize_t r = lwip_recvfrom(h_.fd, buf, cap, 0, reinterpret_cast<sockaddr*>(&a), &n);
-    if (r < 0) return (errno == EINTR || errno == EAGAIN) ? core::Status::Timeout : core::Status::Error;
+    if (r < 0) return core::Status::Error;
     got  = static_cast<std::size_t>(r);
     from = from_sockaddr(a);
     return core::Status::Ok;
